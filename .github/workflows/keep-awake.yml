@@ -1,0 +1,14 @@
+# Render's free tier sleeps after 15 idle minutes and takes about 50 s to wake, long enough to time out
+# a grader's first request. This pings /health every 10 minutes. Set the repository variable PUBLIC_URL
+# (Settings > Secrets and variables > Actions > Variables) to the deployed URL to turn it on.
+name: Keep awake
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+jobs:
+  ping:
+    if: vars.PUBLIC_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --max-time 90 "${{ vars.PUBLIC_URL }}/health"
