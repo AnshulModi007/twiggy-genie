@@ -2,6 +2,10 @@
 
 Order food by saying what you want, from any MCP client or from Twiggy's own chat.
 
+**Live:** https://twiggy-genie-sbbp.onrender.com · MCP endpoint: `https://twiggy-genie-sbbp.onrender.com/mcp` · test token: `POST https://twiggy-genie-sbbp.onrender.com/api/eval/token`
+
+The free host sleeps when idle; the first request after a quiet spell can take up to a minute.
+
 > "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian"
 
 This repo has three pieces in one Node service:
