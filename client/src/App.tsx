@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ALLERGENS, CITIES, DIET_LABEL, api, rupees, session, type Cart, type Diet, type Order, type Profile } from './api';
+import { ALLERGENS, CITIES, DIET_LABEL, api, rupees, session, type Cart, type Diet, type Group, type Order, type Preview, type Profile } from './api';
 import { Chat } from './Chat';
+import { GroupPanel } from './Group';
+import { Browse } from './Browse';
 
 export function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -145,6 +147,8 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
   const [orders, setOrders] = useState<Order[]>([]);
   const [editing, setEditing] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
+  const [group, setGroup] = useState<Group | null>(null);
+  const [view, setView] = useState<'chat' | 'browse'>('chat');
 
   const refresh = useCallback(async () => {
     const [c, o] = await Promise.all([api<Cart>('/api/cart'), api<Order[]>('/api/orders')]);
@@ -172,6 +176,14 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
       <header className="top">
         <Wordmark />
         <span className="tag">Genie</span>
+        <nav className="views" aria-label="View">
+          <button className={view === 'chat' ? 'on' : ''} onClick={() => setView('chat')}>
+            Ask Genie
+          </button>
+          <button className={view === 'browse' ? 'on' : ''} onClick={() => setView('browse')}>
+            Browse
+          </button>
+        </nav>
         <div className="spacer" />
         <button className="me" onClick={() => setEditing(true)} title="Edit profile">
           <span>{profile.name}</span>
@@ -188,10 +200,16 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
         </button>
       </header>
       <div className="main">
-        <Chat profile={profile} onCart={setCart} onOrder={() => void refresh()} />
+        <div className="pane">
+          <div hidden={view !== 'chat'} className="pane-inner">
+            <Chat profile={profile} onCart={setCart} onOrder={() => void refresh()} onGroup={setGroup} />
+          </div>
+          {view === 'browse' && <Browse profile={profile} onCart={setCart} />}
+        </div>
         <aside className={`side ${cartOpen ? 'open' : ''}`}>
-          <Receipt cart={cart} onQty={changeQty} />
-          <OrdersList orders={orders} />
+          <Receipt cart={cart} onQty={changeQty} onOrdered={() => void refresh()} />
+          <GroupPanel profile={profile} cart={cart} group={group} setGroup={setGroup} onOrder={() => void refresh()} />
+          <OrdersList orders={orders} onCart={(c) => { setCart(c); setCartOpen(true); }} />
         </aside>
       </div>
       {editing && (
@@ -209,7 +227,60 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
   );
 }
 
-function Receipt({ cart, onQty }: { cart: Cart | null; onQty: (id: string, q: number) => void }) {
+/** Checkout without the chat: the same preview, the same yes (twice above ₹2,000), the same server checks. */
+function Checkout({ onOrdered }: { onOrdered: () => void }) {
+  const [p, setP] = useState<Preview | null>(null);
+  const [twice, setTwice] = useState(false);
+  const [msg, setMsg] = useState('');
+  const run = async (f: () => Promise<void>) => {
+    setMsg('');
+    try {
+      await f();
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+  };
+  if (!p)
+    return (
+      <>
+        <button className="primary block" onClick={() => run(async () => setP(await api<Preview>('/api/orders/preview', { method: 'POST' })))}>
+          Review &amp; place
+        </button>
+        {msg && <p className="warn">{msg}</p>}
+      </>
+    );
+  return (
+    <div className="gp-confirm">
+      <p>
+        {rupees(p.total)} to {p.deliver_to}, about {p.eta_minutes} min.
+      </p>
+      {p.requires_reconfirmation && <p className="pv-warn">{p.reconfirmation_reasons.join(' ')} Confirm twice.</p>}
+      <div className="pv-actions">
+        <button
+          className="primary"
+          onClick={() =>
+            run(async () => {
+              if (p.requires_reconfirmation && !twice) return setTwice(true);
+              const o = await api<Order>('/api/orders', { body: { confirmation_id: p.confirmation_id, user_reconfirmed: twice } });
+              setP(null);
+              setTwice(false);
+              setMsg(`Placed ${o.order_id}. Track it under Recent orders.`);
+              onOrdered();
+            })
+          }
+        >
+          {p.requires_reconfirmation && twice ? 'Yes, really place it' : 'Place order'}
+        </button>
+        <button className="ghost" onClick={() => { setP(null); setTwice(false); }}>
+          Not yet
+        </button>
+      </div>
+      {msg && <p className="warn">{msg}</p>}
+    </div>
+  );
+}
+
+function Receipt({ cart, onQty, onOrdered }: { cart: Cart | null; onQty: (id: string, q: number) => void; onOrdered: () => void }) {
   if (!cart || !cart.items.length)
     return (
       <section className="receipt empty">
@@ -255,15 +326,27 @@ function Receipt({ cart, onQty }: { cart: Cart | null; onQty: (id: string, q: nu
           {w}
         </p>
       ))}
-      <p className="hint">Ask Genie to “place the order” to see the final preview.</p>
+      <Checkout key={cart.total + ':' + cart.item_count} onOrdered={onOrdered} />
+      <p className="hint">Or ask Genie to “place the order”.</p>
     </section>
   );
 }
 
 const STATUS_LABEL: Record<string, string> = { PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing', OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
 
-function OrdersList({ orders }: { orders: Order[] }) {
+function OrdersList({ orders, onCart }: { orders: Order[]; onCart: (c: Cart) => void }) {
+  const [err, setErr] = useState('');
   if (!orders.length) return null;
+  const again = async (id: string) => {
+    setErr('');
+    try {
+      const r = await api<{ cart: Cart; skipped: { name: string; reason: string }[] }>(`/api/orders/${id}/reorder`, { method: 'POST' });
+      onCart(r.cart);
+      if (r.skipped.length) setErr(`Skipped: ${r.skipped.map((s) => s.reason).join(' ')}`);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   return (
     <section className="orders">
       <h3>Recent orders</h3>
@@ -276,10 +359,16 @@ function OrdersList({ orders }: { orders: Order[] }) {
                 {o.order_id} · {rupees(o.total)}
               </small>
             </span>
-            <span className={`status ${o.status}`}>{STATUS_LABEL[o.status]}</span>
+            <span className="ord-right">
+              <span className={`status ${o.status}`}>{STATUS_LABEL[o.status]}</span>
+              <button className="link" onClick={() => void again(o.order_id)}>
+                Order again
+              </button>
+            </span>
           </li>
         ))}
       </ul>
+      {err && <p className="warn">{err}</p>}
     </section>
   );
 }

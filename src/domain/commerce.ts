@@ -6,6 +6,7 @@ import { orderProgress } from './lifecycle.js';
 import { blockReason, normalizeAllergens, parseDiet, stricterDiet, type Constraints, type Diet, type VegType } from './rules.js';
 import { sanitizeUntrustedText } from './safety.js';
 import type * as S from './schemas.js';
+import { Groups } from './groups.js';
 
 export interface UserCtx {
   id: string;
@@ -108,6 +109,12 @@ export class Commerce {
     private readonly o: CommerceOptions,
   ) {
     this.now = o.now ?? (() => new Date());
+  }
+
+  private groupService?: Groups;
+  /** Group orders share the catalogue, the clock and the confirmation rules with personal orders. */
+  get groups(): Groups {
+    return (this.groupService ??= new Groups(this.db, this, this.o));
   }
 
   constraintsFor(user: UserCtx, extra?: Tighten): Constraints {
@@ -385,7 +392,7 @@ export class Commerce {
   async placeOrder(user: UserCtx, input: { confirmation_id: string; user_reconfirmed?: boolean }): Promise<S.Order> {
     const now = this.now();
     return this.db.tx(async (q) => {
-      const conf = (await q.query('SELECT * FROM confirmations WHERE id = $1 AND user_id = $2 FOR UPDATE', [String(input.confirmation_id ?? '').trim(), user.id])).rows[0];
+      const conf = (await q.query('SELECT * FROM confirmations WHERE id = $1 AND user_id = $2 AND group_id IS NULL FOR UPDATE', [String(input.confirmation_id ?? '').trim(), user.id])).rows[0];
       if (!conf) throw new AppError('CONFIRMATION_INVALID', 'No valid confirmation with that id for this user. Call preview_order, show it to the user, and use the id it returns.', 403);
       if (conf.used_at) throw new AppError('CONFIRMATION_USED', 'This confirmation id was already used. Call preview_order again.', 409);
       if (new Date(conf.expires_at).getTime() <= now.getTime()) throw new AppError('CONFIRMATION_EXPIRED', 'This confirmation id has expired. Call preview_order again and re-confirm with the user.', 410);
@@ -454,6 +461,27 @@ export class Commerce {
   }
 
   /** Most-ordered dishes from past (non-cancelled) orders, for "your usual?" suggestions. */
+  /**
+   * "Order again": put a past order's dishes back in the cart (replacing it). Every dish is checked again
+   * against today's diet and allergies, so a profile change since then is respected. Nothing is ordered:
+   * the usual preview and yes still apply.
+   */
+  async reorder(user: UserCtx, orderId?: string): Promise<S.ReorderOutput> {
+    const past = await this.getOrder(user, orderId);
+    const skipped: { name: string; reason: string }[] = [];
+    let cart: S.Cart | null = null;
+    for (const [i, item] of past.items.entries()) {
+      try {
+        cart = await this.addToCart(user, { dish_id: item.dish_id, quantity: item.quantity, replace_cart: i === 0 || !cart?.items.length });
+      } catch (e) {
+        if (!(e instanceof AppError) || e.code === 'RESTAURANT_CLOSED' || e.code === 'WRONG_CITY') throw e;
+        skipped.push({ name: item.name, reason: e.message });
+      }
+    }
+    if (!cart?.items.length) throw new AppError('NOTHING_TO_REORDER', `None of ${past.order_id}'s dishes can be ordered now: ${skipped.map((s) => s.reason).join(' ')}`, 409);
+    return { from_order: past.order_id, cart, skipped, next_step: 'Show the cart and call preview_order; order only after the user says yes.' };
+  }
+
   async usuals(user: UserCtx): Promise<{ dish_id: string; name: string; restaurant_id: string; restaurant: string; times: number }[]> {
     const { rows } = await this.db.query(
       `SELECT item->>'dish_id' AS dish_id, item->>'name' AS name, o.restaurant_id, r.name AS restaurant, count(*)::int AS times

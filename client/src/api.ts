@@ -30,8 +30,41 @@ export interface Cart {
   eta_minutes: number | null;
   warnings: string[];
 }
+export interface GroupLine {
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+export interface Group {
+  group_id: string;
+  status: 'open' | 'placed' | 'cancelled';
+  is_host: boolean;
+  host_name: string;
+  restaurant: { id: string; name: string; is_open: boolean };
+  members: { name: string; is_host: boolean; is_you: boolean; items: GroupLine[]; subtotal: number }[];
+  item_count: number;
+  total: number;
+  eta_minutes: number | null;
+  expires_at: string;
+  order: Order | null;
+  note: string;
+}
+export interface MenuDish {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: 'veg' | 'egg' | 'nonveg';
+  spice_level: number;
+  safe_for_you: boolean;
+}
+/** A personal preview has a cart; a group preview has the group and the split per person. */
 export interface Preview {
-  cart: Cart;
+  confirmation_id?: string;
+  cart?: Cart;
+  group?: Group;
+  split?: { name: string; amount: number }[];
   total: number;
   eta_minutes: number;
   deliver_to: string;
@@ -44,7 +77,7 @@ export interface Order {
   order_id: string;
   status: OrderStatus;
   restaurant: { id: string; name: string };
-  items: { dish_id: string; name: string; quantity: number; line_total: number }[];
+  items: { dish_id: string; name: string; quantity: number; line_total: number; for?: string }[];
   total: number;
   deliver_to: string;
   placed_at: string;

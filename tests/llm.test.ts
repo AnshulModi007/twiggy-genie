@@ -24,6 +24,24 @@ describe('model chain', () => {
     expect(asked).toEqual(['big', 'small', 'small']); // no second request to the spent model
   });
 
+  it('tells the user why a turn is waiting', async () => {
+    let n = 0;
+    vi.stubGlobal('fetch', async () => (n++ === 0 ? new Response('{"error":{"message":"tokens per minute"}}', { status: 429, headers: { 'retry-after': '1' } }) : sse('ok')));
+    const seen: string[] = [];
+    const llm = createModelChain({ baseUrl: 'http://x', apiKey: 'k', model: 'big', fallbackModels: ['small'] });
+    const r = await llm.chat({ messages: [{ role: 'user', content: 'hi' }], onStatus: (m) => seen.push(m) });
+    expect(r.content).toBe('ok');
+    expect(seen).toEqual(['The free model is busy (rate limit). Retrying in 1s…']);
+  });
+
+  it('announces a switch to the backup model', async () => {
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => (JSON.parse(String(init.body)).model === 'big' ? dailyQuota() : sse('ok')));
+    const seen: string[] = [];
+    const llm = createModelChain({ baseUrl: 'http://x', apiKey: 'k', model: 'big', fallbackModels: ['small'] });
+    await llm.chat({ messages: [{ role: 'user', content: 'hi' }], onStatus: (m) => seen.push(m) });
+    expect(seen[0]).toMatch(/quota for big is used up/);
+  });
+
   it('says when to come back once every model is spent', async () => {
     vi.stubGlobal('fetch', async () => dailyQuota());
     const llm = createModelChain({ baseUrl: 'http://x', apiKey: 'k', model: 'big', fallbackModels: ['small'] });

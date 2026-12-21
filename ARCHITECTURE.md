@@ -48,9 +48,14 @@ sessions(token_hash sha256 PK, user_id, expires_at)              -- raw tokens a
 restaurants(id R001.., name, city, cuisine, description, lat, lng, rating, open_hours, is_open, price_band)
 dishes(id D0001.., restaurant_id, name, veg_type, jain_friendly, spice_level 0-5, allergens[], price, prep_minutes, rating)
 cart_items(user_id, dish_id, restaurant_id, quantity)  PK(user_id, dish_id)   -- one restaurant per cart, enforced in code
-confirmations(id cnf_.., user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons[], created_at, expires_at, used_at)
-orders(id ORD-.., user_id, restaurant_id, confirmation_id UNIQUE, items jsonb, total, address, prep_minutes, travel_minutes, placed_at, cancelled_at)
+confirmations(id cnf_.., user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons[], created_at, expires_at, used_at, group_id)
+orders(id ORD-.., user_id, restaurant_id, confirmation_id UNIQUE, items jsonb, total, address, prep_minutes, travel_minutes, placed_at, cancelled_at, group_id)
+chat_sessions(user_id, conversation_id, state jsonb, updated_at)  -- Genie's messages, stated constraints and pending preview
+group_orders(id GRP-.., host_id, restaurant_id, status open|placed|cancelled, order_id, created_at, expires_at)
+group_members(group_id, user_id)   group_items(group_id, user_id, dish_id, quantity)
 ```
+
+**Group orders** reuse the confirmation rules. A group confirmation carries `group_id` and a hash of every person's lines, so a personal `place_order` can never spend it (`AND group_id IS NULL`), and any edit after the preview fails with `GROUP_CHANGED`. Each line is checked against the diet and allergies of the person who added it, when it is added and again at preview, so a profile change in between is caught. Only the host can preview and place, and the order goes to the host's address.
 
 Every cart, confirmation and order query filters by `user_id`. Asking for another user's order returns "not found", the same answer as a made-up id, so nothing leaks.
 
@@ -89,7 +94,9 @@ When it acts, the model chooses freely between dishes but cannot skip grounding:
 | Order without consent | Confirmation id flow above; `place_order` hidden from the model in Genie |
 | Prompt injection in restaurant data | `sanitizeUntrustedText()` drops instruction-like sentences before any tool returns them and flags the restaurant; the address comes only from the profile (no tool accepts one); the system prompt marks all third-party text as data |
 | Closed restaurant | `is_open=false` refuses cart adds, previews and orders (`ENFORCE_OPEN_HOURS=true` also applies `open_hours`, in IST) |
-| Cross-user access | Per-request MCP server bound to one user; every query is user-scoped |
+| Cross-user access | Per-request MCP server bound to one user; every query is user-scoped; group data only for members (`NOT_IN_GROUP`) |
+| Group orders | Per-person diet and allergen checks; host-only preview and place; single-use confirmation bound to every person's lines; `place_group_order` is never offered to Genie's model |
+| A yes to the wrong question | A yes only answers the preview from the turn just before it; any other turn retires the preview (found by attack A12) |
 | Token theft from the DB | Only SHA-256 of session tokens is stored; passwords use scrypt |
 
 ## ETA and lifecycle
@@ -101,6 +108,6 @@ The simulator is a pure function of `placed_at` and the clock: ACCEPTED at +1 mi
 ## Trade-offs
 
 - **Stateless MCP.** No sessions to store or leak, and any instance can serve any request. The cost is that server-initiated notifications only work within a request (fine for elicitation, not for push).
-- **Genie sessions in memory.** Conversation state is a bounded in-memory map, and cart and orders live in Postgres. A restart loses chat context but never a cart, preview or order.
+- **Genie sessions in Postgres with a memory cache.** Each turn saves the conversation, the stated constraints and any pending preview to `chat_sessions` before it reports done, so a restart or the free host waking up keeps the chat. The cache avoids a read per turn; it is per process, which is fine for one instance.
 - **PGlite for dev and tests.** It is real Postgres compiled to WASM, so tests run the production SQL with nothing to install.
 - **The model sees compact tool output.** Search and menu results go to the model as column arrays (about 3× fewer tokens), and the UI gets the full typed objects.

@@ -4,6 +4,7 @@ import type { ChatResult, LlmClient, ToolDef } from '../src/agent/llm.js';
 import { openDb, migrateAndSeed, type Db } from '../src/db.js';
 import { Auth } from '../src/domain/auth.js';
 import { Commerce } from '../src/domain/commerce.js';
+import { DbSessionStore } from '../src/agent/sessions.js';
 
 // A scripted model: each call returns the next step. Lets us test the code-level gates deterministically.
 function scripted(steps: ((tools: ToolDef[]) => Partial<ChatResult>)[]): LlmClient & { seenTools: string[][] } {
@@ -137,6 +138,53 @@ describe('Genie gates', () => {
     expect(perTurn[2].some((e) => e.type === 'preview')).toBe(true); // a fresh preview instead
     expect(perTurn[3].some((e) => e.type === 'order')).toBe(true);
     expect(orders).toHaveLength(1);
+  });
+
+  it('keeps a chat and its pending preview across a server restart', async () => {
+    const { user, token } = await auth.createEvalUser({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 1000 });
+    const make = (llm: LlmClient) =>
+      new Genie({ commerce, llm, connect: inProcessConnector(commerce), restaurantNames: [], price: { inPerM: 0, outPerM: 0 }, store: new DbSessionStore(db) });
+    const before = make(scripted([() => toolCall('add_to_cart', { dish_id: 'D0001' }), () => toolCall('preview_order', {}), () => ({ content: 'One dosa, shall I place it?' })]));
+    await before.turn({ user, token, conversationId: 'restart', text: 'one mysore masala dosa', emit: () => {} });
+    // A fresh instance has an empty memory cache, like after a restart or the free host waking up.
+    const after = make(scripted([() => ({ content: 'unused' })]));
+    expect((await after.history(user.id, 'restart')).map((m) => m.role)).toEqual(['user', 'assistant']);
+    const events: GenieEvent[] = [];
+    await after.turn({ user, token, conversationId: 'restart', text: 'yes', emit: (e) => events.push(e) });
+    expect(events.some((e) => e.type === 'order')).toBe(true);
+    await after.reset(user.id, 'restart');
+    expect(await after.history(user.id, 'restart')).toEqual([]);
+  });
+
+  it('places a group order only on the host\'s yes, never through the model', async () => {
+    let gid = '';
+    const llm = scripted([
+      () => toolCall('create_group_order', { restaurant_id: 'R001' }),
+      () => toolCall('update_group_item', { group_id: gid, dish_id: 'D0001', quantity: 1 }),
+      () => toolCall('preview_group_order', { group_id: gid }),
+      () => toolCall('place_group_order', { group_id: gid, confirmation_id: 'cnf_guess' }),
+      () => ({ content: 'Group basket ready. Shall I place it?' }),
+    ]);
+    const spy: LlmClient = { model: 'fake', chat: async (req) => {
+      const r = await llm.chat(req);
+      return r;
+    } };
+    const events: GenieEvent[][] = [];
+    const { user, token } = await auth.createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    const genie = new Genie({ commerce, llm: spy, connect: inProcessConnector(commerce), restaurantNames: [], price: { inPerM: 0, outPerM: 0 } });
+    for (const text of ['start a group order at R001 for my team', 'yes']) {
+      const ev: GenieEvent[] = [];
+      await genie.turn({ user, token, conversationId: 'grp', text, emit: (e) => {
+        ev.push(e);
+        if (e.type === 'group' && !gid) gid = (e.group as any).group_id;
+      } });
+      events.push(ev);
+    }
+    expect(llm.seenTools[0]).toContain('create_group_order');
+    expect(llm.seenTools.flat()).not.toContain('place_group_order');
+    expect(events[0].some((e) => e.type === 'order')).toBe(false);
+    expect(events[1].some((e) => e.type === 'order')).toBe(true);
+    expect((await commerce.groups.view(user, gid)).status).toBe('placed');
   });
 
   it('asks a second time above ₹2,000', async () => {

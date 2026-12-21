@@ -14,6 +14,14 @@ This repo has three pieces in one Node service:
 - **Twiggy MCP server**: remote Streamable HTTP at **`/mcp`**, a bearer token per user, typed input and output schemas.
 - **Genie**: a web agent that uses the same MCP tools, with streaming replies, a visible tool trace, a live cart, a preview card and live order tracking.
 
+| Genie: tool trace, preview, "yes", live tracking | Browse without chat |
+|---|---|
+| ![Genie chat](docs/screenshots/chat.png) | ![Browse](docs/screenshots/browse.png) |
+
+| Group order: each person's dishes and the split | Phone |
+|---|---|
+| ![Group order](docs/screenshots/group-order.png) | ![Phone](docs/screenshots/mobile.png) |
+
 **Live:** `<deploy URL>` · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) · **Eval results:** [eval/RESULTS.md](eval/RESULTS.md)
 
 ---
@@ -30,7 +38,7 @@ npm start                     # http://localhost:3000
 No database setup: without `DATABASE_URL` it uses embedded **PGlite** (real Postgres in WASM) in `./.pglite`. Set `DATABASE_URL` to a Postgres server (Neon, Render, Supabase) for production. Tables and seed data are created on first boot.
 
 ```bash
-npm test          # 40 tests: rules, injection scrubbing, lifecycle, commerce, confirmation flow, MCP over HTTP, Genie gates
+npm test          # 51 tests: rules, injection scrubbing, lifecycle, commerce, confirmation flow, group orders, MCP over HTTP, Genie gates
 npm run eval      # end-to-end eval on the sample intents (needs GROQ_API_KEY)
 npm run dev       # API with reload;  npm run dev:client for the web app with hot reload on :5173
 ```
@@ -86,13 +94,16 @@ The endpoint is stateless: every POST is authenticated and served by a server in
 | `place_order` | Needs that `confirmation_id`, unexpired, unused, for the unchanged cart. Above ₹2,000 or above the profile budget also needs `user_reconfirmed=true` (or the server asks the human via MCP elicitation if the client supports it). |
 | `track_order` | Status and timeline; latest order if no id. |
 | `cancel_order` | Until the order is out for delivery. |
-| `update_cart_item`, `clear_cart`, `get_profile` | Extras for multi-turn edits ("make it two", "swap the paneer"). |
+| `update_cart_item`, `clear_cart`, `get_profile` | Extras for multi-turn edits ("make it two", "swap the paneer"). A stated budget also holds when a quantity goes up. |
+| `reorder` | "Repeat my last order": puts a past order back in the cart, re-checking each dish against today's diet and allergies. Nothing is ordered until the usual preview and yes. |
+| `create_group_order`, `join_group_order`, `view_group_order`, `update_group_item` | Group orders: a shared basket at one restaurant with a `GRP-` code. Each person adds their own dishes, checked against **their own** diet and allergies. |
+| `preview_group_order`, `place_group_order` | Host only. The same rules as a personal order: a single-use confirmation bound to the exact lines (`GROUP_CHANGED` if anyone edits after the preview), a second yes above ₹2,000, delivery to the host's address, and the bill split per person. |
 
 Every tool declares a zod input schema and an `outputSchema`, and returns `structuredContent`. Errors come back as `isError` with `{error: {code, message}}`, for example `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED`, `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CART_CHANGED`, `RECONFIRMATION_REQUIRED`.
 
 ## REST API
 
-`POST /api/auth/signup | login | logout` · `GET/PATCH /api/me` · `POST /api/eval/token` · `GET /api/restaurants?query=&cuisine=&veg_only=&max_price=&min_rating=&max_eta_minutes=&min_spice=&max_spice=` · `GET /api/restaurants/:id/menu` · `GET/DELETE /api/cart` · `POST /api/cart/items` · `PATCH /api/cart/items/:dishId` · `POST /api/orders/preview` · `POST /api/orders` · `GET /api/orders[/:id]` · `POST /api/orders/:id/cancel` · `GET /api/orders/:id/stream` (SSE) · `POST /api/chat` (SSE) · `GET /health`
+`POST /api/auth/signup | login | logout` · `GET/PATCH /api/me` · `POST /api/eval/token` · `GET /api/restaurants?query=&cuisine=&veg_only=&max_price=&min_rating=&max_eta_minutes=&min_spice=&max_spice=` · `GET /api/restaurants/:id/menu` · `GET/DELETE /api/cart` · `POST /api/cart/items` · `PATCH /api/cart/items/:dishId` · `POST /api/orders/preview` · `POST /api/orders` · `GET /api/orders[/:id]` · `POST /api/orders/:id/cancel` · `POST /api/orders/:id/reorder` · `GET /api/orders/:id/stream` (SSE) · `POST /api/groups` · `GET /api/groups/:id` · `POST /api/groups/:id/join` · `PUT /api/groups/:id/items/:dishId` · `POST /api/groups/:id/preview | place` · `GET /api/suggestions` · `POST /api/chat` (SSE) · `GET/DELETE /api/chat/:id` · `GET /health`
 
 ## What's built
 
@@ -100,14 +111,15 @@ Every tool declares a zod input schema and an `outputSchema`, and returns `struc
 |---|---|
 | **M1** Auth and profile | Email + password (scrypt), opaque bearer tokens (only SHA-256 stored, 30 days), profile with address, diet, allergens, budget; every cart and order belongs to one user. Rate-limited signup, login and eval-token endpoints. |
 | **M2** Commerce | Filters incl. delivery ETA = prep + distance-based travel; menus; one-restaurant carts; lifecycle PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED from a clock-driven simulator; closed restaurants take no orders. |
-| **M3** MCP | All 8 tools + 3 extras, typed schemas, per-user auth, tested over real Streamable HTTP; `place_order` impossible without a valid, unexpired confirmation id. |
+| **M3** MCP | All 8 tools + 10 extras (cart edits, reorder, group orders), typed schemas, per-user auth, tested over real Streamable HTTP; `place_order` impossible without a valid, unexpired confirmation id. |
 | **M4** Genie | Multi-turn edits, one clarifying question when the request is too open, always a preview card, waits for "yes". |
 | **M5** Guardrails in code | Allergen, diet, budget (stated and >₹2,000), injected restaurant text; see [ARCHITECTURE.md](ARCHITECTURE.md#guardrails-layer-by-layer). |
 | **M6** Evals | `npm run eval`, results below. |
 | **G1** | Streamed replies; each turn shows a tool trace (args, result, ms; guardrail refusals in red). |
-| **G2** | Past orders feed "your usual?" suggestions. |
-| **G3** | Live tracking pushed into the chat over SSE. |
-| Bonus | **Voice** in (Web Speech API, English or Hindi) and out (speech synthesis). **Hinglish** ("haan kar do" is a yes; Genie replies in Hinglish). **Time-of-day** suggestions and prompt hints. |
+| **G2** | Past orders feed "your usual?" suggestions, and "repeat my last order" refills the cart. Chats are saved in Postgres, so a reload or a server restart keeps the conversation and a pending preview. |
+| **G3** | Live tracking pushed into the chat over SSE, with a Cancel button until the order is out for delivery. |
+| Bonus | **Group orders** (share a code or link; per-person safety checks; host confirms; split bill). **Voice** in (Web Speech API, English or Hindi) and out (speech synthesis). **Hinglish** ("haan kar do" is a yes; Genie replies in Hinglish). **Time-of-day** suggestion chips that also use your diet and past orders. |
+| Extras | **Browse without chat**: filters (veg, spicy, 30 min, price) and menus with Add buttons; checkout from the cart panel with the same preview and yes. **Order again** on past orders. When the free model is rate-limited, the chat says so ("retrying in 20s") instead of a silent wait. |
 
 ## Evals
 
@@ -199,6 +211,6 @@ After the changes, intent 5 searched three ways, put 10 × Kadai Paneer (₹2,28
 
 ## Limitations
 
-- Genie's chat context is in memory, so a restart forgets the conversation; carts, previews and orders persist in Postgres.
+- Saved chats restore the text of the conversation after a reload; tool traces and preview cards from earlier turns are not redrawn.
 - The eval runs on Groq's free tier: 100 requests a day and 8,000 tokens a minute per model. Wall-clock latency includes rate-limit backoff, so the report shows latency with and without it.
-- Group orders were not built.
+- Group orders are for one restaurant and one delivery address (the host's); there is no in-app payment, so the split is shown, not collected.

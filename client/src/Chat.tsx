@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { eventStream, rupees, type Cart, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
+import { api, eventStream, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
 
 interface ToolRow {
   id: string;
@@ -20,11 +20,14 @@ interface Msg {
   stats?: TurnStats;
   error?: string;
   pending?: boolean;
+  /** Why Genie is waiting right now (rate limit, model switch). */
+  status?: string;
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-function suggestions(): string[] {
+/** Used until the server's personalised suggestions arrive. */
+function fallbackSuggestions(): string[] {
   const h = new Date().getHours();
   const slot =
     h >= 6 && h < 11
@@ -43,15 +46,35 @@ function renderText(t: string) {
   return esc.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/^[-*] (.*)$/gm, '• $1').replace(/\n/g, '<br/>');
 }
 
-export function Chat({ profile, onCart, onOrder }: { profile: Profile; onCart: (c: Cart) => void; onOrder: () => void }) {
+export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; onCart: (c: Cart) => void; onOrder: () => void; onGroup?: (g: Group) => void }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [conv, setConv] = useState(uid);
+  // The conversation id is kept per user, so a reload brings the chat back (it is saved on the server).
+  const convKey = `twiggy_conv_${profile.user_id}`;
+  const [conv, setConv] = useState(() => localStorage.getItem(convKey) ?? uid());
   const [speak, setSpeak] = useState(false);
   const [lang, setLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
   const [listening, setListening] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
+  const [chips, setChips] = useState<string[]>(fallbackSuggestions);
+  useEffect(() => {
+    api<{ suggestions: string[] }>('/api/suggestions')
+      .then((r) => r.suggestions.length && setChips(r.suggestions))
+      .catch(() => {});
+  }, [msgs.length === 0]);
+  useEffect(() => {
+    localStorage.setItem(convKey, conv);
+    let gone = false;
+    api<{ messages: { role: 'user' | 'assistant'; text: string }[] }>(`/api/chat/${conv}`)
+      .then(({ messages }) => {
+        if (!gone && messages.length) setMsgs((now) => (now.length ? now : messages.map((m) => ({ id: uid(), role: m.role, text: m.text, tools: [] }))));
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [conv, convKey]);
 
   // Braces matter: newer Chromium returns a Promise from scrollIntoView, and React would call it as a cleanup.
   useEffect(() => {
@@ -72,17 +95,19 @@ export function Chat({ profile, onCart, onOrder }: { profile: Profile; onCart: (
       for await (const e of eventStream('/api/chat', { body: { conversation_id: conv, message } })) {
         if (e.type === 'text') {
           finalText += e.delta;
-          patch(aid, (m) => ({ ...m, text: m.text + e.delta }));
+          patch(aid, (m) => ({ ...m, status: undefined, text: m.text + e.delta }));
         } else if (e.type === 'mode') patch(aid, (m) => ({ ...m, mode: e.mode }));
-        else if (e.type === 'tool_start') patch(aid, (m) => ({ ...m, tools: [...m.tools, { id: e.id, name: e.name, args: e.args }] }));
+        else if (e.type === 'tool_start') patch(aid, (m) => ({ ...m, status: undefined, tools: [...m.tools, { id: e.id, name: e.name, args: e.args }] }));
+        else if (e.type === 'status') patch(aid, (m) => ({ ...m, status: e.message }));
         else if (e.type === 'tool_end') patch(aid, (m) => ({ ...m, tools: m.tools.map((t) => (t.id === e.id ? { ...t, ok: e.ok, ms: e.ms, summary: e.summary } : t)) }));
         else if (e.type === 'cart') onCart(e.cart);
+        else if (e.type === 'group') onGroup?.(e.group);
         else if (e.type === 'preview') patch(aid, (m) => ({ ...m, preview: e.preview }));
         else if (e.type === 'order') {
           patch(aid, (m) => ({ ...m, order: e.order }));
           onOrder();
         } else if (e.type === 'error') patch(aid, (m) => ({ ...m, error: e.message }));
-        else if (e.type === 'done') patch(aid, (m) => ({ ...m, stats: e.stats, pending: false }));
+        else if (e.type === 'done') patch(aid, (m) => ({ ...m, stats: e.stats, pending: false, status: undefined }));
       }
     } catch (err) {
       patch(aid, (m) => ({ ...m, error: (err as Error).message, pending: false }));
@@ -114,7 +139,7 @@ export function Chat({ profile, onCart, onOrder }: { profile: Profile; onCart: (
     void send(input);
   };
   const reset = () => {
-    void fetch(`/api/chat/${conv}`, { method: 'DELETE', headers: { authorization: `Bearer ${localStorage.getItem('twiggy_token')}` } });
+    void api(`/api/chat/${conv}`, { method: 'DELETE' }).catch(() => {});
     setConv(uid());
     setMsgs([]);
   };
@@ -127,7 +152,7 @@ export function Chat({ profile, onCart, onOrder }: { profile: Profile; onCart: (
             <h2>Hi {profile.name.split(' ')[0]}, what are you in the mood for?</h2>
             <p>Type or speak, in English or Hinglish. Genie checks your diet and allergies on every dish and always asks before ordering.</p>
             <div className="sugg">
-              {suggestions().map((s) => (
+              {chips.map((s) => (
                 <button key={s} onClick={() => void send(s)}>
                   {s}
                 </button>
@@ -202,7 +227,8 @@ function AssistantMsg({ m, onSend, busy, live }: { m: Msg; onSend: (t: string) =
         </div>
       )}
       {m.mode === 'clarify' && <div className="pill">Asking first: the request was too open</div>}
-      {m.text ? <div className="text" dangerouslySetInnerHTML={{ __html: renderText(m.text) }} /> : m.pending ? <div className="typing">Genie is thinking…</div> : null}
+      {m.text ? <div className="text" dangerouslySetInnerHTML={{ __html: renderText(m.text) }} /> : m.pending && !m.status ? <div className="typing">Genie is thinking…</div> : null}
+      {m.pending && m.status && <div className="typing wait">{m.status}</div>}
       {m.preview && !m.order && <PreviewCard p={m.preview} onSend={onSend} busy={busy} live={live} />}
       {m.order && <OrderTracker initial={m.order} />}
       {m.error && <p className="error">{m.error}</p>}
@@ -228,19 +254,33 @@ function PreviewCard({ p, onSend, busy, live }: { p: Preview; onSend: (t: string
   return (
     <div className="preview">
       <div className="pv-head">
-        <span>Order preview</span>
-        <span>{p.cart.restaurant?.name}</span>
+        <span>{p.group ? `Group order ${p.group.group_id}` : 'Order preview'}</span>
+        <span>{p.group?.restaurant.name ?? p.cart?.restaurant?.name}</span>
       </div>
       <ul>
-        {p.cart.items.map((i) => (
-          <li key={i.dish_id}>
-            <span>
-              {i.quantity} × {i.name}
-            </span>
-            <span>{rupees(i.line_total)}</span>
-          </li>
-        ))}
+        {p.group
+          ? p.group.members
+              .filter((m) => m.items.length)
+              .flatMap((m) =>
+                m.items.map((i) => (
+                  <li key={`${m.name}-${i.dish_id}`}>
+                    <span>
+                      {i.quantity} × {i.name} <small className="for">for {m.is_you ? 'you' : m.name}</small>
+                    </span>
+                    <span>{rupees(i.line_total)}</span>
+                  </li>
+                )),
+              )
+          : p.cart?.items.map((i) => (
+              <li key={i.dish_id}>
+                <span>
+                  {i.quantity} × {i.name}
+                </span>
+                <span>{rupees(i.line_total)}</span>
+              </li>
+            ))}
       </ul>
+      {p.split && p.split.length > 1 && <div className="pv-meta">Split: {p.split.map((x) => `${x.name} ${rupees(x.amount)}`).join(' · ')}</div>}
       <div className="pv-total">
         <span>Total (free delivery)</span>
         <span>{rupees(p.total)}</span>
@@ -268,6 +308,22 @@ const LABEL: Record<OrderStatus, string> = { PLACED: 'Placed', ACCEPTED: 'Accept
 /** Live tracking pushed over SSE (G3). */
 function OrderTracker({ initial }: { initial: Order }) {
   const [o, setO] = useState(initial);
+  const [cancelling, setCancelling] = useState(false);
+  const [err, setErr] = useState('');
+  const cancel = async () => {
+    if (!confirm(`Cancel ${o.order_id}?`)) return;
+    setCancelling(true);
+    setErr('');
+    try {
+      // The REST endpoint returns the order itself.
+      setO(await api<Order>(`/api/orders/${o.order_id}/cancel`, { body: { reason: 'Cancelled from the tracker' } }));
+      window.dispatchEvent(new Event('twiggy:orders'));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setCancelling(false);
+    }
+  };
   useEffect(() => {
     const ac = new AbortController();
     (async () => {
@@ -299,6 +355,12 @@ function OrderTracker({ initial }: { initial: Order }) {
           </li>
         ))}
       </ol>
+      {o.cancellable && o.status !== 'CANCELLED' && (
+        <button className="tr-cancel" onClick={cancel} disabled={cancelling}>
+          {cancelling ? 'Cancelling…' : 'Cancel order'}
+        </button>
+      )}
+      {err && <p className="tr-err">{err}</p>}
     </div>
   );
 }

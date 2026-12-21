@@ -116,7 +116,7 @@ export const OrderSchema = z.object({
   order_id: z.string(),
   status: OrderStatusSchema,
   restaurant: z.object({ id: z.string(), name: z.string() }),
-  items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number().int(), unit_price: z.number().int(), line_total: z.number().int() })),
+  items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number().int(), unit_price: z.number().int(), line_total: z.number().int(), for: z.string().optional().describe('Group orders: who this line is for') })),
   total: z.number().int(),
   deliver_to: z.string(),
   placed_at: z.string(),
@@ -152,3 +152,45 @@ export type Cart = z.infer<typeof CartSchema>;
 export type Preview = z.infer<typeof PreviewSchema>;
 export type Order = z.infer<typeof OrderSchema>;
 export type Profile = z.infer<typeof ProfileSchema>;
+
+// ---------- group orders ----------
+
+export const GroupLineSchema = z.object({ dish_id: z.string(), name: z.string(), quantity: z.number().int(), unit_price: z.number().int(), line_total: z.number().int() });
+export const GroupSchema = z.object({
+  group_id: z.string().describe('Share this code: friends join with join_group_order'),
+  status: z.enum(['open', 'placed', 'cancelled']),
+  is_host: z.boolean(),
+  host_name: z.string(),
+  restaurant: z.object({ id: z.string(), name: z.string(), is_open: z.boolean() }),
+  members: z.array(z.object({ name: z.string(), is_host: z.boolean(), is_you: z.boolean(), items: z.array(GroupLineSchema), subtotal: z.number().int() })),
+  item_count: z.number().int(),
+  total: z.number().int(),
+  eta_minutes: z.number().int().nullable().describe('To the host address'),
+  expires_at: z.string(),
+  order: OrderSchema.nullable(),
+  note: z.string(),
+});
+export const GroupPreviewSchema = z.object({
+  confirmation_id: z.string().describe('Pass to place_group_order after the host explicitly says yes. Single use.'),
+  expires_at: z.string(),
+  expires_in_seconds: z.number().int(),
+  group: GroupSchema,
+  deliver_to: z.string(),
+  total: z.number().int(),
+  eta_minutes: z.number().int(),
+  split: z.array(z.object({ name: z.string(), amount: z.number().int() })),
+  requires_reconfirmation: z.boolean(),
+  reconfirmation_reasons: z.array(z.string()),
+  next_step: z.string(),
+});
+export const PlaceGroupOutputSchema = z.object({ order: OrderSchema, group: GroupSchema });
+export type Group = z.infer<typeof GroupSchema>;
+export type GroupPreview = z.infer<typeof GroupPreviewSchema>;
+
+export const ReorderOutputSchema = z.object({
+  from_order: z.string(),
+  cart: CartSchema,
+  skipped: z.array(z.object({ name: z.string(), reason: z.string() })).describe('Dishes not added because they are no longer safe for this user or unavailable'),
+  next_step: z.string(),
+});
+export type ReorderOutput = z.infer<typeof ReorderOutputSchema>;

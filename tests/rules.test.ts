@@ -106,3 +106,17 @@ describe('restaurant name matching', async () => {
     expect(nameMatch('spice house', 'Spice House 64')).toBe(2);
   });
 });
+
+describe('starter suggestions', () => {
+  const lunch = new Date('2026-12-21T07:30:00Z'); // 13:00 IST
+  it('puts tracking and the usual first, then fits the time and diet', async () => {
+    const { suggestionsFor } = await import('../src/agent/policy.js');
+    const s = suggestionsFor({ diet: 'nonveg', budget: 500 }, [{ name: 'Masala Dosa', restaurant: 'Dosa Junction 7' }], true, lunch);
+    expect(s[0]).toBe('Where is my order?');
+    expect(s[1]).toMatch(/usual Masala Dosa/);
+    expect(s.some((x) => /chicken biryani/i.test(x))).toBe(true);
+    const veg = suggestionsFor({ diet: 'veg', budget: 500 }, [], false, lunch);
+    expect(veg.join(' ')).not.toMatch(/chicken/i);
+    expect(veg).toHaveLength(4);
+  });
+});

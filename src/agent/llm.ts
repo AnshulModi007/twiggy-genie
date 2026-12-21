@@ -27,7 +27,7 @@ export interface ChatResult {
 }
 export interface LlmClient {
   model: string;
-  chat(req: { messages: ChatMessage[]; tools?: ToolDef[]; toolChoice?: 'auto' | 'required'; onText?: (delta: string) => void }): Promise<ChatResult>;
+  chat(req: { messages: ChatMessage[]; tools?: ToolDef[]; toolChoice?: 'auto' | 'required'; onText?: (delta: string) => void; onStatus?: (message: string) => void }): Promise<ChatResult>;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -45,7 +45,7 @@ export class LlmQuotaError extends Error {
 export function createOpenAiCompatibleClient(cfg: { baseUrl: string; apiKey: string; model: string; reasoningEffort?: string }): LlmClient {
   return {
     model: cfg.model,
-    async chat({ messages, tools, toolChoice, onText }) {
+    async chat({ messages, tools, toolChoice, onText, onStatus }) {
       if (!cfg.apiKey) throw new Error('No LLM API key: set GROQ_API_KEY (or LLM_API_KEY).');
       let waited = 0;
       for (let attempt = 0; ; attempt++) {
@@ -74,6 +74,9 @@ export function createOpenAiCompatibleClient(cfg: { baseUrl: string; apiKey: str
           if (retryable && attempt < 5) {
             const ms = Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 1500 * 2 ** attempt;
             waited += ms;
+            // Tell the user why nothing is happening (free tiers can make a turn wait for a minute).
+            if (res.status === 429) onStatus?.(`The free model is busy (rate limit). Retrying in ${Math.ceil(ms / 1000)}s…`);
+            else if (res.status >= 500) onStatus?.(`The model service hiccuped. Retrying in ${Math.ceil(ms / 1000)}s…`);
             await sleep(ms);
             continue;
           }
@@ -115,6 +118,7 @@ export function createModelChain(cfg: { baseUrl: string; apiKey: string; model: 
           if (!(e instanceof LlmQuotaError)) throw e;
           link.blockedUntil = Date.now() + e.retryAfterMs;
           soonest = Math.min(soonest, link.blockedUntil);
+          req.onStatus?.(`Today's free quota for ${link.client.model} is used up. Switching to a backup model…`);
         }
       }
       const mins = Math.max(1, Math.ceil((soonest - Date.now()) / 60_000));

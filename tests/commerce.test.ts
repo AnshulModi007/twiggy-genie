@@ -154,3 +154,22 @@ describe('confirmation flow', () => {
     expect(await code(commerce.getOrder(other, o2.order_id))).toBe('ORDER_NOT_FOUND');
   });
 });
+
+describe('order again', () => {
+  it('refills the cart from a past order, re-checking today\'s diet and allergies', async () => {
+    const u = await mk({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 5000 });
+    const veg = (await db.query("SELECT id FROM dishes WHERE restaurant_id = 'R001' AND veg_type = 'veg' AND allergens = '{}' LIMIT 1")).rows[0].id;
+    const meat = (await db.query("SELECT id FROM dishes WHERE restaurant_id = 'R001' AND veg_type = 'nonveg' AND allergens = '{}' LIMIT 1")).rows[0]?.id;
+    await commerce.addToCart(u, { dish_id: veg, quantity: 2 });
+    if (meat) await commerce.addToCart(u, { dish_id: meat });
+    const p = await commerce.previewOrder(u);
+    const past = await commerce.placeOrder(u, { confirmation_id: p.confirmation_id });
+
+    // They went vegetarian since: the meat dish is skipped, the rest comes back. Nothing is ordered.
+    const now = await auth.updateProfile(u, { diet: 'veg' });
+    const r = await commerce.reorder(now, past.order_id);
+    expect(r.cart.items.map((i) => [i.dish_id, i.quantity])).toEqual([[veg, 2]]);
+    expect(r.skipped.length).toBe(meat ? 1 : 0);
+    expect((await commerce.listOrders(now)).length).toBe(1);
+  });
+});

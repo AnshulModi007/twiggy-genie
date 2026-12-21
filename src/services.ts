@@ -1,5 +1,6 @@
 import { Genie, httpConnector, inProcessConnector } from './agent/genie.js';
 import { createModelChain } from './agent/llm.js';
+import { DbSessionStore } from './agent/sessions.js';
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { openDb, migrateAndSeed, type Db } from './db.js';
@@ -20,6 +21,7 @@ export async function buildServices(opts: { db?: Db; pgliteDir?: string; databas
         connect: mode === 'http' ? httpConnector(opts.baseUrl || config.publicBaseUrl || `http://127.0.0.1:${config.port}`) : inProcessConnector(commerce),
         restaurantNames: names,
         price: { inPerM: config.llm.priceInPerM, outPerM: config.llm.priceOutPerM },
+        store: new DbSessionStore(db),
       })
     : undefined;
   const app = createApp({ auth, commerce, genie, evalTokenEnabled: config.evalTokenEnabled });

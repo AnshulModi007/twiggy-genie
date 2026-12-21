@@ -132,8 +132,16 @@ export interface AskDecision {
   reason: string;
 }
 
+/** Group-order talk: a code, or ordering together with others. Enough to act on, and turns on the group tools. */
+export const GROUP_SIGNAL = /\bgrp-[0-9a-f]{4,}\b|\bgroup\b|\b(with|for) (my )?(friends|team|colleagues|roommates|flatmates|everyone)\b|\bsplit (the )?bill\b|\bshared? (cart|basket|order)\b/i;
+
+/** "Repeat my last order", "my usual": enough to act on, and turns on the reorder tool. */
+export const REORDER_SIGNAL = /\b(again|repeat|usual|reorder|re-order|same as (last|before)|phir se|dobara)\b/i;
+
 export function needsClarification(text: string, ctx: AskContext): AskDecision {
   const t = text.toLowerCase();
+  if (REORDER_SIGNAL.test(t)) return { ask: false, kind: 'signal', reason: 'order again' };
+  if (GROUP_SIGNAL.test(t)) return { ask: false, kind: 'signal', reason: 'a group order' };
   if (FOOD_SIGNAL.test(t)) return { ask: false, kind: 'signal', reason: 'names a dish, cuisine, meal, constraint or action' };
   if (ctx.restaurantNames.some((n) => t.includes(n))) return { ask: false, kind: 'signal', reason: 'names a restaurant' };
   if (extractMaxTotal(t) || extractAllergens(t).length) return { ask: false, kind: 'signal', reason: 'states a budget or allergen' };
@@ -151,4 +159,32 @@ export function mealSlot(now = new Date()): { label: string; hourIst: number; hi
   if (h >= 16 && h < 19) return { label: 'evening snacks', hourIst: h, hint: 'chaat, vada pav, pav bhaji, rolls' };
   if (h >= 19 && h < 23) return { label: 'dinner', hourIst: h, hint: 'biryani, North Indian curries, noodles' };
   return { label: 'late night', hourIst: h, hint: 'biryani, rolls, desserts' };
+}
+
+/**
+ * Starter chips for the chat: by time of day, diet and past orders, so the first tap is likely useful.
+ */
+export function suggestionsFor(
+  user: { diet: string; budget: number },
+  usuals: { name: string; restaurant: string }[],
+  hasActiveOrder: boolean,
+  now = new Date(),
+): string[] {
+  const slot = mealSlot(now).label;
+  const meat = user.diet === 'nonveg';
+  const egg = user.diet === 'eggetarian';
+  const jain = user.diet === 'jain';
+  const byTime: Record<string, string[]> = {
+    breakfast: [jain ? 'A Jain-friendly breakfast, quick' : 'Masala dosa for breakfast, quick delivery', egg ? 'Egg bhurji and paratha' : 'Something light for breakfast under ₹200'],
+    lunch: [meat ? 'Chicken biryani for two under ₹600' : jain ? 'A Jain thali for lunch' : 'A veg thali for lunch under ₹300', 'Something filling that arrives in 30 minutes'],
+    'evening snacks': ['Chaat or vada pav, under ₹150', 'Kuch chatpata chahiye, jaldi'],
+    dinner: [meat ? 'Spicy chicken biryani for two' : jain ? 'Jain dinner for two, not spicy' : 'Paneer butter masala and naan for two', `Dinner for two under ₹${Math.max(400, Math.round(user.budget / 50) * 50)}`],
+    'late night': ['Something comforting, fast', 'Kuch meetha chahiye, 150 ke andar'],
+  };
+  const chips: string[] = [];
+  if (hasActiveOrder) chips.push('Where is my order?');
+  if (usuals[0]) chips.push(`My usual ${usuals[0].name} from ${usuals[0].restaurant}`);
+  chips.push(...(byTime[slot] ?? byTime.dinner));
+  chips.push('Start a group order for my team', 'Kuch meetha chahiye, 150 ke andar');
+  return [...new Set(chips)].slice(0, 4);
 }

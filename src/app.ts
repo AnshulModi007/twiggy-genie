@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { Genie } from './agent/genie.js';
+import { suggestionsFor } from './agent/policy.js';
 import { profileOut, type Auth } from './domain/auth.js';
 import type { Commerce, UserCtx } from './domain/commerce.js';
 import { AppError } from './domain/errors.js';
@@ -142,6 +143,15 @@ export function createApp(deps: AppDeps) {
   app.get('/api/orders/:id', requireUser, async (req, res) => {
     res.json(await commerce.getOrder(u(req), String(req.params.id)));
   });
+  app.post('/api/orders/:id/reorder', requireUser, async (req, res) => {
+    res.json(await commerce.reorder(u(req), String(req.params.id)));
+  });
+  app.get('/api/suggestions', requireUser, async (req, res) => {
+    const user = u(req);
+    const [usuals, recent] = await Promise.all([commerce.usuals(user), commerce.listOrders(user, 3)]);
+    const active = recent.some((o) => !['DELIVERED', 'CANCELLED'].includes(o.status));
+    res.json({ suggestions: suggestionsFor(user, usuals, active) });
+  });
   app.post('/api/orders/:id/cancel', requireUser, async (req, res) => {
     res.json(await commerce.cancelOrder(u(req), String(req.params.id), req.body?.reason));
   });
@@ -175,6 +185,30 @@ export function createApp(deps: AppDeps) {
     req.on('close', () => clearInterval(timer));
   });
 
+  // ---------- group orders (bonus) ----------
+  const groupId = (req: Request) => String(req.params.groupId).slice(0, 40);
+  app.post('/api/groups', requireUser, async (req, res) => {
+    const body = z.object({ restaurant_id: z.string().min(1).max(20) }).parse(req.body);
+    res.status(201).json(await commerce.groups.create(u(req), body.restaurant_id));
+  });
+  app.get('/api/groups/:groupId', requireUser, async (req, res) => {
+    res.json(await commerce.groups.view(u(req), groupId(req)));
+  });
+  app.post('/api/groups/:groupId/join', requireUser, async (req, res) => {
+    res.json(await commerce.groups.join(u(req), groupId(req)));
+  });
+  app.put('/api/groups/:groupId/items/:dishId', requireUser, async (req, res) => {
+    const body = z.object({ quantity: z.number().int().min(0).max(20) }).parse(req.body);
+    res.json(await commerce.groups.setItem(u(req), groupId(req), { dish_id: String(req.params.dishId).slice(0, 20), quantity: body.quantity }));
+  });
+  app.post('/api/groups/:groupId/preview', requireUser, async (req, res) => {
+    res.json(await commerce.groups.preview(u(req), groupId(req)));
+  });
+  app.post('/api/groups/:groupId/place', requireUser, async (req, res) => {
+    const body = z.object({ confirmation_id: z.string(), user_reconfirmed: z.boolean().optional() }).parse(req.body);
+    res.status(201).json(await commerce.groups.place(u(req), groupId(req), body));
+  });
+
   // ---------- Genie chat (M4, G1): streamed as server-sent events ----------
   app.post('/api/chat', requireUser, async (req, res) => {
     if (!genie) {
@@ -193,8 +227,11 @@ export function createApp(deps: AppDeps) {
     });
     res.end();
   });
-  app.delete('/api/chat/:conversationId', requireUser, (req, res) => {
-    genie?.reset(u(req).id, String(req.params.conversationId));
+  app.get('/api/chat/:conversationId', requireUser, async (req, res) => {
+    res.json({ messages: genie ? await genie.history(u(req).id, String(req.params.conversationId).slice(0, 100)) : [] });
+  });
+  app.delete('/api/chat/:conversationId', requireUser, async (req, res) => {
+    await genie?.reset(u(req).id, String(req.params.conversationId).slice(0, 100));
     res.status(204).end();
   });
 

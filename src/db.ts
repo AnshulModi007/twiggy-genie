@@ -144,6 +144,40 @@ CREATE TABLE IF NOT EXISTS orders (
   cancel_reason text
 );
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders(user_id, placed_at DESC);
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  conversation_id text NOT NULL,
+  state jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, conversation_id)
+);
+
+-- Group orders: friends add to one shared basket; only the host previews and places it.
+CREATE TABLE IF NOT EXISTS group_orders (
+  id text PRIMARY KEY,
+  host_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  restaurant_id text NOT NULL REFERENCES restaurants(id),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'placed', 'cancelled')),
+  order_id text,
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id text NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at timestamptz NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS group_items (
+  group_id text NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  dish_id text NOT NULL REFERENCES dishes(id),
+  quantity int NOT NULL CHECK (quantity > 0),
+  added_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (group_id, user_id, dish_id)
+);
+ALTER TABLE confirmations ADD COLUMN IF NOT EXISTS group_id text;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS group_id text;
 `;
 
 /** Create tables and load the dataset on first boot. Ids (R001, D0001) are kept exactly as shipped. */
