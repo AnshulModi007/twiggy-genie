@@ -71,8 +71,9 @@ export interface Preview {
   requires_reconfirmation: boolean;
   reconfirmation_reasons: string[];
   expires_at: string;
+  deliver_at?: string | null;
 }
-export type OrderStatus = 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
+export type OrderStatus = 'SCHEDULED' | 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'CANCELLED';
 export interface Order {
   order_id: string;
   status: OrderStatus;
@@ -84,6 +85,28 @@ export interface Order {
   eta_minutes_remaining: number | null;
   timeline: { status: OrderStatus; at: string; reached: boolean }[];
   cancellable: boolean;
+  estimated_delivery_at?: string | null;
+  scheduled_for?: string | null;
+  rating?: 'up' | 'down' | null;
+}
+export interface Spending {
+  days: number;
+  orders: number;
+  total: number;
+  average_order: number;
+  top_restaurant: { name: string; orders: number; total: number } | null;
+  favourite_dish: { name: string; times: number } | null;
+  by_week: { week_start: string; total: number; orders: number }[];
+}
+/** "1:00 pm, Wed 23 Dec" in India time. */
+export function istTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', weekday: 'short', day: 'numeric', month: 'short' });
+}
+/** Thumbs up or down for a delivered order; refreshes the order lists. */
+export async function rateOrder(id: string, rating: 'up' | 'down'): Promise<Order> {
+  const o = await api<Order>(`/api/orders/${id}/rating`, { body: { rating } });
+  window.dispatchEvent(new Event('twiggy:orders'));
+  return o;
 }
 export interface TurnStats {
   mode: string;

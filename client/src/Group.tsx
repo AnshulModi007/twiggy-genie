@@ -14,6 +14,7 @@ export function GroupPanel({ profile, cart, group, setGroup, onOrder }: { profil
   const [askedTwice, setAskedTwice] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const run = async (f: () => Promise<void>) => {
     setError('');
@@ -63,10 +64,26 @@ export function GroupPanel({ profile, cart, group, setGroup, onOrder }: { profil
       .catch(() => setMenu([]));
   }, [group?.restaurant.id]);
 
+  if (!group && !expanded)
+    return (
+      <button className="group-open" onClick={() => setExpanded(true)}>
+        <span aria-hidden="true">👥</span>
+        <span>
+          <b>Order with friends</b>
+          <small>Share a code; everyone picks their own dishes</small>
+        </span>
+        <span aria-hidden="true">›</span>
+      </button>
+    );
   if (!group)
     return (
       <section className="group-panel">
-        <h3>Order with friends</h3>
+        <h3>
+          Order with friends
+          <button className="link close" onClick={() => setExpanded(false)} aria-label="Close">
+            ✕
+          </button>
+        </h3>
         <p className="muted">Everyone adds their own dishes, each checked against their own diet and allergies. You place it once.</p>
         {cart?.restaurant ? (
           <button className="primary" onClick={() => run(async () => setGroup(await api<Group>('/api/groups', { body: { restaurant_id: cart.restaurant!.id } })))}>

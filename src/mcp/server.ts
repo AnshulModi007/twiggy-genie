@@ -22,7 +22,8 @@ function ok(data: object): CallToolResult {
 }
 
 function fail(e: unknown): CallToolResult {
-  if (e instanceof AppError) return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: e.code, message: e.message } }) }] };
+  if (e instanceof AppError)
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) } }) }] };
   if (e instanceof z.ZodError) return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'BAD_INPUT', message: e.issues.map((i) => i.message).join('; ') } }) }] };
   console.error('[mcp] tool crashed', e);
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: { code: 'INTERNAL', message: 'Something went wrong on Twiggy’s side.' } }) }] };
@@ -142,12 +143,14 @@ export function createTwiggyMcpServer(commerce: Commerce, user: UserCtx): McpSer
     {
       title: 'Preview the order',
       description:
-        'Freeze the current cart into a preview with a confirmation_id (single use, expires in 10 minutes). Nothing is ordered. Show the preview to the user and wait for an explicit yes before place_order.',
-      inputSchema: {},
+        'Freeze the current cart into a preview with a confirmation_id (single use, expires in 10 minutes). Nothing is ordered. Show the preview to the user and wait for an explicit yes before place_order. To deliver later ("lunch at 1 pm tomorrow"), pass deliver_at; the order then arrives at that time.',
+      inputSchema: {
+        deliver_at: z.string().optional().describe('Optional. When to deliver, ISO 8601 with offset, e.g. 2026-12-23T13:00:00+05:30. At least ~30-60 min ahead, up to 7 days. Omit for as soon as possible.'),
+      },
       outputSchema: S.PreviewSchema,
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    () => wrap(() => commerce.previewOrder(user)),
+    ({ deliver_at }) => wrap(() => commerce.previewOrder(user, { deliver_at })),
   );
 
   server.registerTool(
@@ -240,6 +243,33 @@ export function createTwiggyMcpServer(commerce: Commerce, user: UserCtx): McpSer
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
     ({ order_id }) => wrap(() => commerce.reorder(user, order_id)),
+  );
+
+  server.registerTool(
+    'rate_order',
+    {
+      title: 'Rate a delivered order',
+      description: 'Thumbs up or down for a delivered order. A thumbs-down keeps it out of "your usual" suggestions; a thumbs-up puts it first.',
+      inputSchema: { order_id: z.string(), rating: z.enum(['up', 'down']) },
+      outputSchema: S.RateOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    ({ order_id, rating }) => wrap(async () => {
+      const order = await commerce.rateOrder(user, order_id, rating);
+      return { order, message: `Rated ${order.order_id} thumbs ${rating}.` };
+    }),
+  );
+
+  server.registerTool(
+    'get_spending',
+    {
+      title: 'Spending summary',
+      description: 'How much the user spent on Twiggy in the last N days ("how much did I spend this month?"): total, order count, average, top restaurant, favourite dish, weekly totals. Cancelled orders are not counted.',
+      inputSchema: { days: z.number().int().min(1).max(365).optional().describe('Default 30') },
+      outputSchema: S.SpendingSchema,
+      annotations: { readOnlyHint: true },
+    },
+    ({ days }) => wrap(() => commerce.spending(user, days ?? 30)),
   );
 
   // ---------- group orders ----------

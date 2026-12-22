@@ -1,5 +1,6 @@
+import { DishPhoto } from './photos';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, eventStream, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
+import { api, eventStream, istTime, rateOrder, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
 
 interface ToolRow {
   id: string;
@@ -158,6 +159,7 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
                 </button>
               ))}
             </div>
+            <Picks onCart={onCart} />
           </div>
         )}
         {msgs.map((m, i) => (m.role === 'user' ? <div key={m.id} className="bubble user">{m.text}</div> : <AssistantMsg key={m.id} m={m} onSend={send} busy={busy} live={i === msgs.length - 1} />))}
@@ -165,7 +167,10 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
       </div>
       <form className="composer" onSubmit={submit}>
         <button type="button" className={`icon ${listening ? 'live' : ''}`} onClick={listen} title="Speak" aria-label="Speak">
-          🎙
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          </svg>
         </button>
         <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={listening ? 'Listening…' : 'e.g. paneer biryani for two under ₹600'} disabled={busy} />
         <button className="primary" disabled={busy || !input.trim()}>
@@ -188,6 +193,72 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
   );
 }
 
+interface PickDish {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: string;
+  eta_minutes: number;
+  rating: number;
+  restaurant: string;
+}
+
+/** "Picks for you": three well-rated dishes that are safe for this user, from different restaurants. */
+function Picks({ onCart }: { onCart: (c: Cart) => void }) {
+  const [picks, setPicks] = useState<PickDish[]>([]);
+  const [added, setAdded] = useState<string>('');
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    api<{ results: { name: string; matching_dishes: Omit<PickDish, 'restaurant'>[] }[] }>('/api/restaurants?min_rating=4.3&max_eta_minutes=45&limit=8')
+      .then((r) =>
+        setPicks(
+          r.results
+            .map((x) => [...x.matching_dishes].sort((a, b) => b.rating - a.rating)[0] && { ...[...x.matching_dishes].sort((a, b) => b.rating - a.rating)[0], restaurant: x.name })
+            .filter(Boolean)
+            .slice(0, 3) as PickDish[],
+        ),
+      )
+      .catch(() => setPicks([]));
+  }, []);
+  const add = async (d: PickDish, replace = false) => {
+    setErr('');
+    try {
+      onCart(await api<Cart>('/api/cart/items', { body: { dish_id: d.id, replace_cart: replace } }));
+      setAdded(d.id);
+    } catch (e) {
+      if ((e as { code?: string }).code === 'CART_HAS_OTHER_RESTAURANT' && confirm(`Your cart has another restaurant. Start a new cart from ${d.restaurant}?`)) return add(d, true);
+      setErr((e as Error).message);
+    }
+  };
+  if (!picks.length) return null;
+  return (
+    <div className="picks-for-you">
+      <h3>Picks for you</h3>
+      <ul>
+        {picks.map((d) => (
+          <li key={d.id}>
+            <DishPhoto name={d.name} size={56} />
+            <span className="pk-name">
+              <span className="nm-line">
+                <span className={`dot ${d.veg_type}`} aria-label={d.veg_type} />
+                {d.name}
+              </span>
+              <small>
+                {d.restaurant} · ★ {d.rating} · {d.eta_minutes} min
+              </small>
+            </span>
+            <span className="pk-price">{rupees(d.price)}</span>
+            <button className={added === d.id ? 'ghost' : 'primary'} onClick={() => void add(d)} disabled={added === d.id}>
+              {added === d.id ? 'Added ✓' : 'Add'}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {err && <p className="warn">{err}</p>}
+    </div>
+  );
+}
+
 function say(text: string, lang: string) {
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text.replace(/\*\*/g, '').replace(/₹/g, 'rupees ').replace(/\[[^\]]*\]/g, ''));
@@ -198,19 +269,38 @@ function say(text: string, lang: string) {
   speechSynthesis.speak(u);
 }
 
+/** Short label and icon per tool, for the collapsed trace. */
+const TOOL_CHIP: Record<string, [string, string]> = {
+  search_restaurants: ['🔍', 'search'], get_menu: ['📋', 'menu'], add_to_cart: ['🛒', 'add'], update_cart_item: ['✏️', 'edit'],
+  clear_cart: ['🧹', 'clear'], view_cart: ['🛒', 'cart'], preview_order: ['🧾', 'preview'], place_order: ['✅', 'order'],
+  track_order: ['📍', 'track'], cancel_order: ['✖️', 'cancel'], reorder: ['🔁', 'reorder'], get_spending: ['💰', 'spending'],
+  rate_order: ['👍', 'rate'], create_group_order: ['👥', 'group'], join_group_order: ['👥', 'join'], view_group_order: ['👥', 'group'],
+  update_group_item: ['👥', 'add'], preview_group_order: ['🧾', 'preview'], place_group_order: ['✅', 'order'],
+};
+
 function AssistantMsg({ m, onSend, busy, live }: { m: Msg; onSend: (t: string) => void; busy: boolean; live: boolean }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const blocked = m.tools.filter((t) => t.ok === false).length;
   return (
     <div className="bubble assistant">
       {m.tools.length > 0 && (
         <div className="trace">
-          <button className="trace-head" onClick={() => setOpen(!open)}>
-            <span>
-              {m.tools.length} tool call{m.tools.length > 1 ? 's' : ''}
-              {blocked ? <b className="blocked"> · {blocked} refused by guardrails</b> : ''}
+          <button className="trace-head" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? 'Hide details' : 'Show each tool call'}>
+            <span className="chips-row">
+              {m.tools.map((t, i) => {
+                const [icon, label] = TOOL_CHIP[t.name] ?? ['⚙️', t.name];
+                return (
+                  <span key={t.id} className="tstep">
+                    {i > 0 && <span className="arrow" aria-hidden="true">→</span>}
+                    <span className={`tchip ${t.ok === undefined ? 'run' : t.ok ? 'ok' : 'no'}`} title={t.summary ?? t.name}>
+                      {t.ok === false ? '🛡' : icon} {t.ok === false ? 'blocked' : label}
+                    </span>
+                  </span>
+                );
+              })}
+              {blocked ? <b className="blocked">{blocked} refused by guardrails</b> : ''}
             </span>
-            <span>{open ? '−' : '+'}</span>
+            <span className="trace-toggle">{open ? 'hide' : 'details'}</span>
           </button>
           {open && (
             <ol>
@@ -286,7 +376,7 @@ function PreviewCard({ p, onSend, busy, live }: { p: Preview; onSend: (t: string
         <span>{rupees(p.total)}</span>
       </div>
       <div className="pv-meta">
-        Arrives in about {p.eta_minutes} min · to {p.deliver_to}
+        {p.deliver_at ? <>Scheduled: arrives {istTime(p.deliver_at)}</> : <>Arrives in about {p.eta_minutes} min</>} · to {p.deliver_to}
       </div>
       {p.requires_reconfirmation && <div className="pv-warn">{p.reconfirmation_reasons.join(' ')} Genie will ask you twice.</div>}
       {!live && <div className="pv-meta">An earlier preview. Ask Genie for a fresh one to order.</div>}
@@ -303,7 +393,7 @@ function PreviewCard({ p, onSend, busy, live }: { p: Preview; onSend: (t: string
 }
 
 const STAGES: OrderStatus[] = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'];
-const LABEL: Record<OrderStatus, string> = { PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing', OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
+const LABEL: Record<OrderStatus, string> = { SCHEDULED: 'Scheduled', PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing', OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
 
 /** Live tracking pushed over SSE (G3). */
 function OrderTracker({ initial }: { initial: Order }) {
@@ -345,7 +435,15 @@ function OrderTracker({ initial }: { initial: Order }) {
         <span>
           {o.order_id} · {o.restaurant.name}
         </span>
-        <span>{o.status === 'DELIVERED' ? 'Delivered, enjoy!' : o.status === 'CANCELLED' ? 'Cancelled' : `~${o.eta_minutes_remaining} min`}</span>
+        <span>
+          {o.status === 'DELIVERED'
+            ? 'Delivered, enjoy!'
+            : o.status === 'CANCELLED'
+              ? 'Cancelled'
+              : o.status === 'SCHEDULED' && o.scheduled_for
+                ? `Scheduled for ${istTime(o.scheduled_for)}`
+                : `~${o.eta_minutes_remaining} min`}
+        </span>
       </div>
       <ol className="steps">
         {STAGES.map((s, i) => (
@@ -359,6 +457,16 @@ function OrderTracker({ initial }: { initial: Order }) {
         <button className="tr-cancel" onClick={cancel} disabled={cancelling}>
           {cancelling ? 'Cancelling…' : 'Cancel order'}
         </button>
+      )}
+      {o.status === 'DELIVERED' && (
+        <div className="tr-rate">
+          <span>{o.rating ? 'Thanks for rating!' : 'How was it?'}</span>
+          {(['up', 'down'] as const).map((r) => (
+            <button key={r} className={o.rating === r ? 'on' : ''} aria-label={r === 'up' ? 'Thumbs up' : 'Thumbs down'} onClick={() => rateOrder(o.order_id, r).then(setO, (e) => setErr(e.message))}>
+              {r === 'up' ? '👍' : '👎'}
+            </button>
+          ))}
+        </div>
       )}
       {err && <p className="tr-err">{err}</p>}
     </div>

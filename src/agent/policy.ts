@@ -136,6 +136,8 @@ export interface AskDecision {
 export const GROUP_SIGNAL = /\bgrp-[0-9a-f]{4,}\b|\bgroup\b|\b(with|for) (my )?(friends|team|colleagues|roommates|flatmates|everyone)\b|\bsplit (the )?bill\b|\bshared? (cart|basket|order)\b/i;
 
 /** "Repeat my last order", "my usual": enough to act on, and turns on the reorder tool. */
+export const SPEND_SIGNAL = /\b(spen[dt]|spending|kharch|kharcha|how much (have|did) i|total so far|expenses?)\b/i;
+export const RATE_SIGNAL = /\b(rate|rating|review|thumbs|loved it|liked it|was (great|good|bad|awful|terrible)|didn'?t like|accha tha|bekar|bekaar)\b/i;
 export const REORDER_SIGNAL = /\b(again|repeat|usual|reorder|re-order|same as (last|before)|phir se|dobara)\b/i;
 
 export function needsClarification(text: string, ctx: AskContext): AskDecision {

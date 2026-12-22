@@ -89,6 +89,19 @@ export function createApp(deps: AppDeps) {
   });
 
   // Contract for the automated tests: fresh user with this profile -> bearer token usable at /mcp.
+  // Cities Twiggy delivers in, with how many restaurants each has (the signup page shows them as cards).
+  app.get('/api/cities', async (_req, res) => {
+    res.json({ cities: await commerce.cities() });
+  });
+  // "My city isn't listed": a notify-me list, not an account. No restaurants there means no signup there.
+  app.post('/api/waitlist', authLimit, async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const city = String(req.body?.city ?? '').trim().slice(0, 60);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) throw new AppError('BAD_EMAIL', 'Enter a valid email.', 400);
+    if (city.length < 2) throw new AppError('BAD_CITY', 'Tell us which city.', 400);
+    await commerce.joinWaitlist(email, city);
+    res.json({ ok: true, message: `Thanks! We'll email ${email} when Twiggy starts delivering in ${city}.` });
+  });
   app.post('/api/eval/token', rateLimit(120, 60_000), async (req, res) => {
     if (!deps.evalTokenEnabled) {
       res.status(404).json({ error: { code: 'DISABLED', message: 'Eval tokens are disabled.' } });
@@ -131,7 +144,7 @@ export function createApp(deps: AppDeps) {
 
   // ---------- orders ----------
   app.post('/api/orders/preview', requireUser, async (req, res) => {
-    res.json(await commerce.previewOrder(u(req)));
+    res.json(await commerce.previewOrder(u(req), { deliver_at: typeof req.body?.deliver_at === 'string' ? req.body.deliver_at : undefined }));
   });
   app.post('/api/orders', requireUser, async (req, res) => {
     const body = z.object({ confirmation_id: z.string(), user_reconfirmed: z.boolean().optional() }).parse(req.body);
@@ -151,6 +164,12 @@ export function createApp(deps: AppDeps) {
     const [usuals, recent] = await Promise.all([commerce.usuals(user), commerce.listOrders(user, 3)]);
     const active = recent.some((o) => !['DELIVERED', 'CANCELLED'].includes(o.status));
     res.json({ suggestions: suggestionsFor(user, usuals, active) });
+  });
+  app.post('/api/orders/:id/rating', requireUser, async (req, res) => {
+    res.json(await commerce.rateOrder(u(req), String(req.params.id), req.body?.rating));
+  });
+  app.get('/api/insights/spending', requireUser, async (req, res) => {
+    res.json(await commerce.spending(u(req), Number(req.query.days ?? 30) || 30));
   });
   app.post('/api/orders/:id/cancel', requireUser, async (req, res) => {
     res.json(await commerce.cancelOrder(u(req), String(req.params.id), req.body?.reason));
@@ -250,7 +269,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (err instanceof AppError) return void res.status(err.status).json({ error: { code: err.code, message: err.message } });
+    if (err instanceof AppError) return void res.status(err.status).json({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
     if (err instanceof z.ZodError) return void res.status(400).json({ error: { code: 'BAD_INPUT', message: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') } });
     if ((err as { type?: string })?.type === 'entity.parse.failed') return void res.status(400).json({ error: { code: 'BAD_JSON', message: 'Body is not valid JSON.' } });
     console.error(err);

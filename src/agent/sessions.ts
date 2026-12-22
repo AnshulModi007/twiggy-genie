@@ -18,6 +18,8 @@ export interface SessionState {
   pending?: Pending;
   /** The group order this chat is working on, so the group tools stay available on follow-ups. */
   groupId?: string;
+  /** A delivery time the user asked for; code-made previews keep it. */
+  deliverAt?: string;
 }
 
 /** Where Genie keeps conversations between turns. */

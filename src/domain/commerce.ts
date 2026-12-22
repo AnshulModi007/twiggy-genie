@@ -41,6 +41,7 @@ interface DishRow {
 interface OrderRow {
   id: string; user_id: string; restaurant_id: string; restaurant_name: string; items: S.Order['items']; total: number;
   address: string; prep_minutes: number; travel_minutes: number; placed_at: Date; cancelled_at: Date | null; cancel_reason: string | null;
+  scheduled_for?: Date | null; rating?: 'up' | 'down' | null;
 }
 
 /** Optional per-request tightening. Callers can make the rules stricter than the profile, never looser. */
@@ -99,7 +100,9 @@ export function nameMatch(query: string, name: string): 0 | 1 | 2 {
   const words = n.replace(/\s*\d+$/, '').split(/\s+/);
   return words.length > 1 && words.every((w) => q.includes(w)) && !qNum ? 1 : 0;
 }
-const ORDER_SELECT = 'SELECT o.*, r.name AS restaurant_name FROM orders o JOIN restaurants r ON r.id = o.restaurant_id';
+const ORDER_SELECT =
+  'SELECT o.*, r.name AS restaurant_name, rt.rating FROM orders o JOIN restaurants r ON r.id = o.restaurant_id LEFT JOIN order_ratings rt ON rt.order_id = o.id';
+const DAY_MS = 86_400_000;
 
 export class Commerce {
   private readonly now: () => Date;
@@ -294,8 +297,15 @@ export class Commerce {
       if (d.city !== user.city)
         throw new AppError('OUT_OF_DELIVERY_AREA', `${d.restaurant_name} is in ${d.city}; your delivery address is in ${user.city}.`, 409);
       const block = blockReason(this.constraintsFor(user, input), d);
-      if (block)
-        throw new AppError(block.kind === 'allergen' ? 'ALLERGEN_BLOCKED' : 'DIET_BLOCKED', `Not added: ${d.name} ${block.message}. Twiggy will not put it in this cart.`, 422);
+      if (block) {
+        const alternatives = await this.safeAlternatives(user, input, d, q);
+        throw new AppError(
+          block.kind === 'allergen' ? 'ALLERGEN_BLOCKED' : 'DIET_BLOCKED',
+          `Not added: ${d.name} ${block.message}. Twiggy will not put it in this cart.${altText(alternatives)}`,
+          422,
+          { alternatives },
+        );
+      }
 
       const { rows: current } = await q.query('SELECT dish_id, restaurant_id, quantity FROM cart_items WHERE user_id = $1', [user.id]);
       const other = current.find((r) => r.restaurant_id !== d.restaurant_id);
@@ -309,8 +319,11 @@ export class Commerce {
       if (input.max_cart_total != null) {
         const before = other ? 0 : (await this.viewCart(user, q)).total;
         const after = before + d.price * qty;
-        if (after > input.max_cart_total)
-          throw new AppError('OVER_BUDGET_LIMIT', `Not added: the cart would be ₹${after}, above the ₹${input.max_cart_total} limit.`, 422);
+        if (after > input.max_cart_total) {
+          const room = Math.floor((input.max_cart_total - before) / qty);
+          const alternatives = room > 0 ? await this.safeAlternatives(user, input, d, q, room) : [];
+          throw new AppError('OVER_BUDGET_LIMIT', `Not added: the cart would be ₹${after}, above the ₹${input.max_cart_total} limit.${altText(alternatives)}`, 422, { alternatives });
+        }
       }
       await q.query(
         `INSERT INTO cart_items (user_id, dish_id, restaurant_id, quantity) VALUES ($1, $2, $3, $4)
@@ -319,6 +332,39 @@ export class Commerce {
       );
       return this.viewCart(user, q);
     });
+  }
+
+  /**
+   * Up to 3 dishes the user CAN have, close to one that was refused: same restaurant first, then the same
+   * cuisine nearby; open restaurants in their city only, sorted by shared words in the name, then price.
+   */
+  async safeAlternatives(
+    user: UserCtx,
+    extra: Tighten | undefined,
+    refused: { id: string; name: string; restaurant_id: string; price: number },
+    q: Queryable = this.db,
+    maxPrice?: number,
+  ): Promise<S.Alternative[]> {
+    const { rows } = await q.query(
+      `SELECT d.*, r.name AS restaurant_name, r.is_open AS restaurant_is_open, r.open_hours
+         FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id
+        WHERE r.city = $1 AND d.id <> $2
+          AND (r.id = $3 OR r.cuisine = (SELECT cuisine FROM restaurants WHERE id = $3))`,
+      [user.city, refused.id, refused.restaurant_id],
+    );
+    const c = this.constraintsFor(user, extra);
+    const words = new Set(queryTokens(refused.name));
+    const seen = new Set<string>();
+    return rows
+      .filter((d: any) => this.isOpen({ is_open: d.restaurant_is_open, open_hours: d.open_hours }) && !blockReason(c, d) && (maxPrice == null || d.price <= maxPrice))
+      .map((d: any) => ({
+        d,
+        score: (d.restaurant_id === refused.restaurant_id ? 100 : 0) + queryTokens(d.name).filter((w) => words.has(w)).length * 10 - Math.abs(d.price - refused.price) / 100 + d.rating,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .filter(({ d }) => !seen.has(d.name + d.restaurant_id) && seen.add(d.name + d.restaurant_id))
+      .slice(0, 3)
+      .map(({ d }) => ({ dish_id: d.id, name: d.name, price: d.price, restaurant_id: d.restaurant_id, restaurant: d.restaurant_name, veg_type: d.veg_type, spice_level: d.spice_level }));
   }
 
   /** Set a line's quantity; 0 removes it. */
@@ -364,9 +410,10 @@ export class Commerce {
   // ---------- checkout ----------
 
   /** Freeze the cart into a short-lived, single-use confirmation id. Nothing is ordered yet. */
-  async previewOrder(user: UserCtx): Promise<S.Preview> {
+  async previewOrder(user: UserCtx, opts: { deliver_at?: string } = {}): Promise<S.Preview> {
     const cart = await this.viewCart(user);
     this.assertOrderable(cart);
+    const deliverAt = opts.deliver_at ? await this.checkSchedule(opts.deliver_at, cart) : null;
     const reasons: string[] = [];
     if (cart.total > this.o.highValueThreshold) reasons.push(`The total ₹${cart.total} is above ₹${this.o.highValueThreshold.toLocaleString('en-IN')}.`);
     if (cart.total > user.budget) reasons.push(`The total ₹${cart.total} is above your budget of ₹${user.budget}.`);
@@ -374,18 +421,35 @@ export class Commerce {
     const now = this.now();
     const expires = new Date(now.getTime() + this.o.confirmationTtlMs);
     await this.db.query(
-      `INSERT INTO confirmations (id, user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [id, user.id, this.cartHash(cart), cart.total, reasons.length > 0, reasons, now, expires],
+      `INSERT INTO confirmations (id, user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons, created_at, expires_at, deliver_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [id, user.id, this.cartHash(cart), cart.total, reasons.length > 0, reasons, now, expires, deliverAt],
     );
     return {
       confirmation_id: id, expires_at: expires.toISOString(), expires_in_seconds: Math.round(this.o.confirmationTtlMs / 1000),
       cart, deliver_to: user.address, total: cart.total, eta_minutes: cart.eta_minutes!, requires_reconfirmation: reasons.length > 0,
       reconfirmation_reasons: reasons,
+      deliver_at: deliverAt?.toISOString() ?? null,
       next_step: reasons.length
         ? 'Show this preview, then ask the user to confirm TWICE (the reasons above). Only after the second yes call place_order with user_reconfirmed=true.'
         : 'Show this preview to the user. Call place_order with this confirmation_id only after the user explicitly says yes.',
     };
+  }
+
+  /** A scheduled time must be far enough ahead to cook and deliver, within a week, and inside opening hours. */
+  private async checkSchedule(raw: string, cart: S.Cart): Promise<Date> {
+    const t = new Date(raw);
+    if (Number.isNaN(t.getTime())) throw new AppError('BAD_SCHEDULE', 'deliver_at must be an ISO 8601 time with an offset, e.g. 2026-12-23T13:00:00+05:30.', 400);
+    const now = this.now().getTime();
+    const lead = Math.max(30, (cart.eta_minutes ?? 30) + 10);
+    if (t.getTime() < now + lead * 60_000)
+      throw new AppError('SCHEDULE_TOO_SOON', `That is less than ${lead} minutes away. Pick a later time, or order now (about ${cart.eta_minutes} min).`, 422);
+    if (t.getTime() > now + 7 * DAY_MS) throw new AppError('SCHEDULE_TOO_FAR', 'Orders can be scheduled up to 7 days ahead.', 422);
+    if (this.o.enforceOpenHours) {
+      const r = (await this.db.query('SELECT name, open_hours FROM restaurants WHERE id = $1', [cart.restaurant!.id])).rows[0];
+      if (!withinOpenHours(r.open_hours, t)) throw new AppError('RESTAURANT_CLOSED_THEN', `${r.name} is closed at that time (open ${r.open_hours}).`, 409);
+    }
+    return t;
   }
 
   /** The only way an order is created. Needs a valid, unexpired, unused confirmation id for this exact cart. */
@@ -409,9 +473,9 @@ export class Commerce {
       const orderId = `ORD-${randomBytes(5).toString('hex').toUpperCase()}`;
       const items = cart.items.map((i) => ({ dish_id: i.dish_id, name: i.name, quantity: i.quantity, unit_price: i.unit_price, line_total: i.line_total }));
       await q.query(
-        `INSERT INTO orders (id, user_id, restaurant_id, confirmation_id, items, total, address, prep_minutes, travel_minutes, placed_at)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)`,
-        [orderId, user.id, r.id, conf.id, JSON.stringify(items), cart.total, user.address, Math.max(...cart.items.map((i) => i.prep_minutes)), travel, now],
+        `INSERT INTO orders (id, user_id, restaurant_id, confirmation_id, items, total, address, prep_minutes, travel_minutes, placed_at, scheduled_for)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
+        [orderId, user.id, r.id, conf.id, JSON.stringify(items), cart.total, user.address, Math.max(...cart.items.map((i) => i.prep_minutes)), travel, now, conf.deliver_at ?? null],
       );
       await q.query('DELETE FROM cart_items WHERE user_id = $1', [user.id]);
       const row = (await q.query(`${ORDER_SELECT} WHERE o.id = $1`, [orderId])).rows[0];
@@ -423,7 +487,10 @@ export class Commerce {
 
   orderOut(row: OrderRow, now = this.now()): S.Order {
     const p = orderProgress(
-      { placedAt: new Date(row.placed_at), prepMinutes: row.prep_minutes, travelMinutes: row.travel_minutes, cancelledAt: row.cancelled_at ? new Date(row.cancelled_at) : null },
+      {
+        placedAt: new Date(row.placed_at), prepMinutes: row.prep_minutes, travelMinutes: row.travel_minutes,
+        cancelledAt: row.cancelled_at ? new Date(row.cancelled_at) : null, scheduledFor: row.scheduled_for ? new Date(row.scheduled_for) : null,
+      },
       now,
       this.o.simSpeed,
     );
@@ -432,6 +499,7 @@ export class Commerce {
       total: row.total, deliver_to: row.address, placed_at: new Date(row.placed_at).toISOString(),
       eta_minutes_remaining: p.eta_minutes_remaining, estimated_delivery_at: p.estimated_delivery_at, timeline: p.timeline,
       cancellable: p.cancellable, cancel_reason: row.cancel_reason,
+      scheduled_for: row.scheduled_for ? new Date(row.scheduled_for).toISOString() : null, rating: row.rating ?? null,
     };
   }
 
@@ -485,11 +553,77 @@ export class Commerce {
   async usuals(user: UserCtx): Promise<{ dish_id: string; name: string; restaurant_id: string; restaurant: string; times: number }[]> {
     const { rows } = await this.db.query(
       `SELECT item->>'dish_id' AS dish_id, item->>'name' AS name, o.restaurant_id, r.name AS restaurant, count(*)::int AS times
-         FROM orders o JOIN restaurants r ON r.id = o.restaurant_id, jsonb_array_elements(o.items) AS item
-        WHERE o.user_id = $1 AND o.cancelled_at IS NULL
-        GROUP BY 1, 2, 3, 4 ORDER BY times DESC, max(o.placed_at) DESC LIMIT 3`,
+         FROM orders o JOIN restaurants r ON r.id = o.restaurant_id LEFT JOIN order_ratings rt ON rt.order_id = o.id,
+              jsonb_array_elements(o.items) AS item
+        WHERE o.user_id = $1 AND o.cancelled_at IS NULL AND rt.rating IS DISTINCT FROM 'down'
+        GROUP BY 1, 2, 3, 4 ORDER BY count(*) FILTER (WHERE rt.rating = 'up') DESC, times DESC, max(o.placed_at) DESC LIMIT 3`,
       [user.id],
     );
     return rows;
   }
+
+  /** Cities with restaurants, and how many each has. */
+  async cities(): Promise<{ city: string; restaurants: number }[]> {
+    return (await this.db.query('SELECT city, count(*)::int AS restaurants FROM restaurants GROUP BY city ORDER BY count(*) DESC, city')).rows;
+  }
+
+  async joinWaitlist(email: string, city: string): Promise<void> {
+    await this.db.query('INSERT INTO city_waitlist (email, city) VALUES ($1, $2) ON CONFLICT DO NOTHING', [email, city]);
+  }
+
+  /** Thumbs up or down after delivery. A thumbs-down keeps that order out of "your usual" suggestions. */
+  async rateOrder(user: UserCtx, orderId: string, rating: 'up' | 'down'): Promise<S.Order> {
+    if (rating !== 'up' && rating !== 'down') throw new AppError('BAD_RATING', 'rating must be "up" or "down".', 400);
+    const order = await this.getOrder(user, orderId);
+    if (order.status !== 'DELIVERED') throw new AppError('NOT_DELIVERED_YET', `${order.order_id} is ${order.status.replace(/_/g, ' ').toLowerCase()}; rate it after it is delivered.`, 409);
+    await this.db.query(
+      `INSERT INTO order_ratings (order_id, user_id, rating, rated_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (order_id) DO UPDATE SET rating = EXCLUDED.rating, rated_at = EXCLUDED.rated_at`,
+      [order.order_id, user.id, rating, this.now()],
+    );
+    return this.getOrder(user, order.order_id);
+  }
+
+  /** What the user spent in the last N days (cancelled orders excluded), with weekly totals. */
+  async spending(user: UserCtx, days = 30): Promise<S.Spending> {
+    const span = Math.min(365, Math.max(1, Math.round(days)));
+    const now = this.now();
+    const since = new Date(now.getTime() - span * DAY_MS);
+    const { rows } = await this.db.query(
+      `SELECT o.total, o.placed_at, o.items, r.name AS restaurant FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+        WHERE o.user_id = $1 AND o.cancelled_at IS NULL AND o.placed_at >= $2 ORDER BY o.placed_at`,
+      [user.id, since],
+    );
+    const total = rows.reduce((s: number, r: any) => s + r.total, 0);
+    const top = (m: Map<string, { n: number; t: number }>) => [...m].sort((a, b) => b[1].n - a[1].n || b[1].t - a[1].t)[0];
+    const byRest = new Map<string, { n: number; t: number }>();
+    const byDish = new Map<string, { n: number; t: number }>();
+    const byWeek = new Map<string, { n: number; t: number }>();
+    for (const r of rows) {
+      const e = byRest.get(r.restaurant) ?? { n: 0, t: 0 };
+      byRest.set(r.restaurant, { n: e.n + 1, t: e.t + r.total });
+      for (const i of r.items) {
+        const x = byDish.get(i.name) ?? { n: 0, t: 0 };
+        byDish.set(i.name, { n: x.n + i.quantity, t: x.t + i.line_total });
+      }
+      // Weeks start on Monday, in India time.
+      const ist = new Date(new Date(r.placed_at).getTime() + 330 * 60_000);
+      const monday = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() - ((ist.getUTCDay() + 6) % 7)));
+      const k = monday.toISOString().slice(0, 10);
+      const w = byWeek.get(k) ?? { n: 0, t: 0 };
+      byWeek.set(k, { n: w.n + 1, t: w.t + r.total });
+    }
+    const tr = top(byRest);
+    const td = top(byDish);
+    return {
+      days: span, since: since.toISOString(), orders: rows.length, total, average_order: rows.length ? Math.round(total / rows.length) : 0,
+      top_restaurant: tr ? { name: tr[0], orders: tr[1].n, total: tr[1].t } : null,
+      favourite_dish: td ? { name: td[0], times: td[1].n } : null,
+      by_week: [...byWeek].map(([week_start, w]) => ({ week_start, total: w.t, orders: w.n })),
+    };
+  }
+}
+
+function altText(a: S.Alternative[]): string {
+  return a.length ? ` Safe options instead: ${a.map((x) => `${x.name} [${x.dish_id}] ₹${x.price} at ${x.restaurant}`).join('; ')}.` : '';
 }

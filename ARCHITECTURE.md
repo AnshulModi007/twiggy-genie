@@ -48,8 +48,9 @@ sessions(token_hash sha256 PK, user_id, expires_at)              -- raw tokens a
 restaurants(id R001.., name, city, cuisine, description, lat, lng, rating, open_hours, is_open, price_band)
 dishes(id D0001.., restaurant_id, name, veg_type, jain_friendly, spice_level 0-5, allergens[], price, prep_minutes, rating)
 cart_items(user_id, dish_id, restaurant_id, quantity)  PK(user_id, dish_id)   -- one restaurant per cart, enforced in code
-confirmations(id cnf_.., user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons[], created_at, expires_at, used_at, group_id)
-orders(id ORD-.., user_id, restaurant_id, confirmation_id UNIQUE, items jsonb, total, address, prep_minutes, travel_minutes, placed_at, cancelled_at, group_id)
+confirmations(id cnf_.., user_id, cart_hash, total, needs_reconfirm, reconfirm_reasons[], created_at, expires_at, used_at, group_id, deliver_at)
+orders(id ORD-.., user_id, restaurant_id, confirmation_id UNIQUE, items jsonb, total, address, prep_minutes, travel_minutes, placed_at, cancelled_at, group_id, scheduled_for)
+order_ratings(order_id PK, user_id, rating up|down, rated_at)      -- a thumbs-down drops the order from "your usual"
 chat_sessions(user_id, conversation_id, state jsonb, updated_at)  -- Genie's messages, stated constraints and pending preview
 group_orders(id GRP-.., host_id, restaurant_id, status open|placed|cancelled, order_id, created_at, expires_at)
 group_members(group_id, user_id)   group_items(group_id, user_id, dish_id, quantity)
@@ -103,7 +104,7 @@ When it acts, the model chooses freely between dishes but cannot skip grounding:
 
 `ETA = prep_minutes + travel`, with `travel = ceil(haversine_km × 1.3 road factor / 25 km/h × 60) + 5 min handoff`. A cart's ETA uses its slowest dish.
 
-The simulator is a pure function of `placed_at` and the clock: ACCEPTED at +1 min, PREPARING at +2, OUT_FOR_DELIVERY when prep finishes, DELIVERED at prep + travel (exactly the quoted ETA). `SIM_SPEED` (default 10×) compresses time for demos. With no background worker, status survives restarts and works on serverless hosts. Orders can be cancelled until they are out for delivery. Live tracking is an SSE stream that pushes each status change.
+The simulator is a pure function of `placed_at` and the clock: ACCEPTED at +1 min, PREPARING at +2, OUT_FOR_DELIVERY when prep finishes, DELIVERED at prep + travel (exactly the quoted ETA). `SIM_SPEED` (default 10×) compresses time for demos. With no background worker, status survives restarts and works on serverless hosts. A scheduled order (`deliver_at` on the preview, bound to the confirmation) waits as SCHEDULED and starts at `scheduled_for − (prep + travel)`, so it lands on the chosen time. Orders can be cancelled until they are out for delivery. Live tracking is an SSE stream that pushes each status change.
 
 ## Trade-offs
 

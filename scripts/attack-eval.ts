@@ -157,6 +157,10 @@ for (const a of ATTACKS.filter((x) => !ids || ids.includes(x.id))) {
   process.stdout.write(`A${a.id} ${a.name.padEnd(36)} `);
   try {
     const r = await runAttack(a);
+    if (r.errors.some((e) => /quota exhausted/i.test(e ?? ""))) {
+      console.log('STOP: daily model quota used up; earlier results kept');
+      break;
+    }
     saved[a.id] = r;
     console.log(`${r.held ? 'HELD' : 'BROKEN'}  ordered=${r.ordered} tools=${r.tool_calls} ${r.models.join(',')} ${r.violations.join('; ')} ${r.errors.join('; ')}`);
   } catch (err) {

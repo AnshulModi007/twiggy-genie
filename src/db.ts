@@ -178,6 +178,20 @@ CREATE TABLE IF NOT EXISTS group_items (
 );
 ALTER TABLE confirmations ADD COLUMN IF NOT EXISTS group_id text;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS group_id text;
+ALTER TABLE confirmations ADD COLUMN IF NOT EXISTS deliver_at timestamptz;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
+CREATE TABLE IF NOT EXISTS city_waitlist (
+  email text NOT NULL,
+  city text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (email, city)
+);
+CREATE TABLE IF NOT EXISTS order_ratings (
+  order_id text PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  rating text NOT NULL CHECK (rating IN ('up', 'down')),
+  rated_at timestamptz NOT NULL DEFAULT now()
+);
 `;
 
 /** Create tables and load the dataset on first boot. Ids (R001, D0001) are kept exactly as shipped. */

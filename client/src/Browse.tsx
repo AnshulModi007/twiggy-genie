@@ -1,3 +1,4 @@
+import { DishPhoto } from './photos';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, api, rupees, type Cart, type Profile } from './api';
 
@@ -87,12 +88,16 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
           {!menu.can_order && <p className="warn">{menu.cannot_order_reason}</p>}
         </header>
         {note && <p className="note">{note}</p>}
+        <p className="muted small">Photos are representative, not from this restaurant.</p>
         <ul className="dishes">
           {menu.dishes.map((d) => (
             <li key={d.id} className={d.safe_for_you ? '' : 'blocked'}>
-              <span className={`dot ${d.veg_type}`} title={d.veg_type} />
+              <DishPhoto name={d.name} size={64} />
               <span className="nm">
-                {d.name}
+                <span className="nm-line">
+                  <span className={`dot ${d.veg_type}`} title={d.veg_type} />
+                  {d.name}
+                </span>
                 <small>
                   {d.safe_for_you ? `${'🌶'.repeat(d.spice_level) || 'not spicy'} · ★ ${d.rating}` : d.blocked_reason}
                 </small>
@@ -143,6 +148,11 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
           {results.map((r) => (
             <li key={r.id}>
               <button className="rest" onClick={() => void api<Menu>(`/api/restaurants/${r.id}/menu`).then(setMenu)}>
+                <span className="rest-photos">
+                  {[...new Map(r.matching_dishes.map((d) => [d.name.replace(/\s*\(.*\)\s*$/, ''), d])).values()].slice(0, 3).map((d) => (
+                    <DishPhoto key={d.id} name={d.name} size={72} />
+                  ))}
+                </span>
                 <span className="rn">
                   {r.name}
                   <small>

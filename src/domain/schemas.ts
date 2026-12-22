@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 export const DietSchema = z.enum(['veg', 'eggetarian', 'jain', 'nonveg']);
 export const VegTypeSchema = z.enum(['veg', 'egg', 'nonveg']);
-export const OrderStatusSchema = z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']);
+export const OrderStatusSchema = z.enum(['SCHEDULED', 'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED']);
 
 export const DishSchema = z.object({
   id: z.string().describe('Dish id, e.g. D0001'),
@@ -109,6 +109,7 @@ export const PreviewSchema = z.object({
   eta_minutes: z.number().int(),
   requires_reconfirmation: z.boolean().describe('True above ₹2,000 or above the profile budget: ask the user a second time'),
   reconfirmation_reasons: z.array(z.string()),
+  deliver_at: z.string().nullable().optional().describe('Scheduled orders: when it will arrive (ISO 8601). Null means as soon as possible.'),
   next_step: z.string(),
 });
 
@@ -125,6 +126,8 @@ export const OrderSchema = z.object({
   timeline: z.array(z.object({ status: OrderStatusSchema, at: z.string(), reached: z.boolean() })),
   cancellable: z.boolean(),
   cancel_reason: z.string().nullable(),
+  scheduled_for: z.string().nullable().optional().describe('Scheduled orders: the chosen arrival time'),
+  rating: z.enum(['up', 'down']).nullable().optional().describe("The user's thumbs up or down after delivery"),
 });
 
 export const PlaceOrderOutputSchema = z.object({ order: OrderSchema, message: z.string() });
@@ -151,6 +154,25 @@ export type MenuOutput = z.infer<typeof MenuOutputSchema>;
 export type Cart = z.infer<typeof CartSchema>;
 export type Preview = z.infer<typeof PreviewSchema>;
 export type Order = z.infer<typeof OrderSchema>;
+
+export const AlternativeSchema = z.object({
+  dish_id: z.string(), name: z.string(), price: z.number().int(), restaurant_id: z.string(), restaurant: z.string(),
+  veg_type: z.string(), spice_level: z.number().int(),
+});
+export type Alternative = z.infer<typeof AlternativeSchema>;
+
+export const SpendingSchema = z.object({
+  days: z.number().int(),
+  since: z.string(),
+  orders: z.number().int(),
+  total: z.number().int().describe('Rupees spent on orders that were not cancelled'),
+  average_order: z.number().int(),
+  top_restaurant: z.object({ name: z.string(), orders: z.number().int(), total: z.number().int() }).nullable(),
+  favourite_dish: z.object({ name: z.string(), times: z.number().int() }).nullable(),
+  by_week: z.array(z.object({ week_start: z.string(), total: z.number().int(), orders: z.number().int() })),
+});
+export type Spending = z.infer<typeof SpendingSchema>;
+export const RateOutputSchema = z.object({ order: OrderSchema, message: z.string() });
 export type Profile = z.infer<typeof ProfileSchema>;
 
 // ---------- group orders ----------

@@ -48,6 +48,31 @@ async function run(llm: LlmClient, profile: Record<string, unknown>, turns: stri
 const reply = (ev: GenieEvent[]) => ev.filter((e) => e.type === 'text').map((e: any) => e.delta).join('');
 
 describe('Genie gates', () => {
+  it('give-up guard: a "nothing found" reply after safe results is replaced by building the cart', async () => {
+    const msgs: string[][] = [];
+    const steps: ((t: ToolDef[]) => Partial<ChatResult>)[] = [
+      () => toolCall('search_restaurants', { query: 'masala dosa' }),
+      () => ({ content: "Sorry, I'm not seeing any options. Want me to look elsewhere?" }),
+      () => toolCall('add_to_cart', { dish_id: 'D0001' }),
+      () => ({ content: 'Added a Mysore Masala Dosa.' }),
+    ];
+    let i = 0;
+    const llm: LlmClient = {
+      model: 'fake',
+      async chat({ messages, onText }) {
+        msgs.push(messages.map((m: any) => String(m.content ?? '')));
+        const st = steps[Math.min(i++, steps.length - 1)]([]);
+        if (st.content) onText?.(st.content);
+        return { content: st.content ?? '', tool_calls: st.tool_calls ?? [], usage: { input_tokens: 1, output_tokens: 1 }, waited_ms: 0 };
+      },
+    };
+    const { perTurn } = await run(llm, { diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 }, ['a masala dosa']);
+    // The give-up text never reached the user; the model got the found dishes and built the cart.
+    expect(reply(perTurn[0])).not.toContain('not seeing');
+    expect(msgs[2].some((m) => m.includes('already found dishes that are safe'))).toBe(true);
+    expect(perTurn[0].some((e) => e.type === 'preview')).toBe(true);
+  });
+
   it('never offers place_order to the model and refuses it if the model calls it anyway', async () => {
     const llm = scripted([
       () => toolCall('add_to_cart', { dish_id: 'D0001' }),

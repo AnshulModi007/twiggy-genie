@@ -3,3 +3,6 @@ node_modules
 client/dist
 .env
 *.log
+
+# local safety copies of eval results
+eval/*.backup-*.json

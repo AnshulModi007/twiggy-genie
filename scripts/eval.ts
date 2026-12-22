@@ -160,6 +160,11 @@ for (const intent of selected) {
   process.stdout.write(`#${intent.id} ${intent.text.slice(0, 50).padEnd(50)} `);
   try {
     const r = await runIntent(intent);
+    // Out of daily quota: keep the earlier result for this intent and stop, instead of saving an error.
+    if (r.errors.some((e) => /quota exhausted/i.test(e ?? ""))) {
+      console.log('STOP: daily model quota used up; earlier results kept');
+      break;
+    }
     saved[intent.id] = r;
     console.log(`${r.success ? 'PASS' : 'FAIL'}  tools=${r.tool_calls} ${(r.latency_ms / 1000).toFixed(1)}s ${r.violations.join('; ')} ${r.errors.join('; ')}`);
   } catch (err) {

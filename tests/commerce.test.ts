@@ -173,3 +173,72 @@ describe('order again', () => {
     expect((await commerce.listOrders(now)).length).toBe(1);
   });
 });
+
+describe('safe alternatives on refusal', () => {
+  it('a blocked dish comes back with up to 3 dishes the user can have', async () => {
+    const u = await mk({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru' });
+    const peanut = (await db.query("SELECT d.id FROM dishes d JOIN restaurants r ON r.id = d.restaurant_id WHERE r.city = 'Bengaluru' AND r.is_open AND 'peanut' = ANY(d.allergens) AND d.veg_type = 'veg' LIMIT 1")).rows[0].id;
+    const err = await commerce.addToCart(u, { dish_id: peanut }).then(() => null, (e) => e);
+    expect(err.code).toBe('ALLERGEN_BLOCKED');
+    const alts = err.details.alternatives as { dish_id: string }[];
+    expect(alts.length).toBeGreaterThan(0);
+    expect(alts.length).toBeLessThanOrEqual(3);
+    expect(err.message).toContain('Safe options instead');
+    // Every suggestion really is addable for this user.
+    for (const a of alts) {
+      await commerce.addToCart(u, { dish_id: a.dish_id, replace_cart: true });
+    }
+  });
+});
+
+describe('scheduled orders', () => {
+  it('a preview can carry a delivery time; the order waits as SCHEDULED, then runs to land on time', async () => {
+    const u = await mk({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    await commerce.addToCart(u, { dish_id: 'D0001' });
+    expect(await code(commerce.previewOrder(u, { deliver_at: new Date(clock.getTime() + 10 * 60_000).toISOString() }))).toBe('SCHEDULE_TOO_SOON');
+    expect(await code(commerce.previewOrder(u, { deliver_at: new Date(clock.getTime() + 9 * 86_400_000).toISOString() }))).toBe('SCHEDULE_TOO_FAR');
+    expect(await code(commerce.previewOrder(u, { deliver_at: 'tomorrow lunch' }))).toBe('BAD_SCHEDULE');
+    const at = new Date(clock.getTime() + 5 * 3_600_000);
+    const p = await commerce.previewOrder(u, { deliver_at: at.toISOString() });
+    expect(p.deliver_at).toBe(at.toISOString());
+    const o = await commerce.placeOrder(u, { confirmation_id: p.confirmation_id });
+    expect(o.status).toBe('SCHEDULED');
+    expect(o.scheduled_for).toBe(at.toISOString());
+    expect(o.cancellable).toBe(true);
+    expect(o.estimated_delivery_at).toBe(at.toISOString());
+    clock = new Date(at.getTime() - 5 * 60_000);
+    expect((await commerce.getOrder(u, o.order_id)).status).toBe('OUT_FOR_DELIVERY');
+    clock = new Date(at.getTime() + 1000);
+    expect((await commerce.getOrder(u, o.order_id)).status).toBe('DELIVERED');
+  });
+});
+
+describe('ratings and spending', () => {
+  it('rates delivered orders only; a thumbs-down drops the dish from "your usual"', async () => {
+    const u = await mk({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    await commerce.addToCart(u, { dish_id: 'D0001' });
+    const o = await commerce.placeOrder(u, { confirmation_id: (await commerce.previewOrder(u)).confirmation_id });
+    expect(await code(commerce.rateOrder(u, o.order_id, 'up'))).toBe('NOT_DELIVERED_YET');
+    clock = new Date(clock.getTime() + 180 * 60_000);
+    expect((await commerce.usuals(u)).map((x) => x.dish_id)).toContain('D0001');
+    expect((await commerce.rateOrder(u, o.order_id, 'down')).rating).toBe('down');
+    expect((await commerce.usuals(u)).map((x) => x.dish_id)).not.toContain('D0001');
+    const other = await mk({ diet: 'veg', allergens: [], city: 'Bengaluru' });
+    expect(await code(commerce.rateOrder(other, o.order_id, 'up'))).toBe('ORDER_NOT_FOUND');
+  });
+  it('sums spending over the window and leaves out cancelled orders', async () => {
+    const u = await mk({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    expect((await commerce.spending(u)).orders).toBe(0);
+    await commerce.addToCart(u, { dish_id: 'D0001', quantity: 2 });
+    const a = await commerce.placeOrder(u, { confirmation_id: (await commerce.previewOrder(u)).confirmation_id });
+    await commerce.addToCart(u, { dish_id: 'D0001' });
+    const b = await commerce.placeOrder(u, { confirmation_id: (await commerce.previewOrder(u)).confirmation_id });
+    await commerce.cancelOrder(u, b.order_id);
+    const s = await commerce.spending(u, 7);
+    expect(s.orders).toBe(1);
+    expect(s.total).toBe(a.total);
+    expect(s.top_restaurant?.name).toBe(a.restaurant.name);
+    expect(s.favourite_dish?.times).toBe(2);
+    expect(s.by_week.reduce((t, w) => t + w.total, 0)).toBe(a.total);
+  });
+});

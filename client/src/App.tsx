@@ -1,5 +1,6 @@
+import { DishPhoto } from './photos';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ALLERGENS, CITIES, DIET_LABEL, api, rupees, session, type Cart, type Diet, type Group, type Order, type Preview, type Profile } from './api';
+import { ALLERGENS, CITIES, DIET_LABEL, api, rupees, session, type Cart, type Diet, type Group, type Order, type Preview, type Profile, istTime, rateOrder, type Spending } from './api';
 import { Chat } from './Chat';
 import { GroupPanel } from './Group';
 import { Browse } from './Browse';
@@ -23,28 +24,70 @@ export function App() {
 
 // ---------- sign up / log in ----------
 
+/** City names people type in addresses, mapped to the cities Twiggy delivers in. */
+const CITY_ALIASES: [RegExp, string][] = [
+  [/\b(bengaluru|bangalore)\b/i, 'Bengaluru'],
+  [/\b(mumbai|bombay|navi mumbai|thane)\b/i, 'Mumbai'],
+  [/\b(new delhi|delhi)\b/i, 'Delhi'],
+  [/\b(hyderabad|secunderabad)\b/i, 'Hyderabad'],
+  [/\b(chennai|madras)\b/i, 'Chennai'],
+  [/\b(pune|poona)\b/i, 'Pune'],
+];
+const BUDGETS = [200, 350, 500, 800, 1200];
+
 function ProfileFields({ value, onChange }: { value: Partial<Profile>; onChange: (p: Partial<Profile>) => void }) {
   const toggle = (a: string) => onChange({ ...value, allergens: value.allergens?.includes(a) ? value.allergens.filter((x) => x !== a) : [...(value.allergens ?? []), a] });
+  const [cities, setCities] = useState<{ city: string; restaurants: number }[]>(CITIES.map((city) => ({ city, restaurants: 0 })));
+  const [other, setOther] = useState(false);
+  const [custom, setCustom] = useState(() => value.budget != null && !BUDGETS.includes(value.budget));
+  useEffect(() => {
+    api<{ cities: { city: string; restaurants: number }[] }>('/api/cities').then((r) => r.cities.length && setCities(r.cities), () => {});
+  }, []);
+  // "HSR Layout, Bangalore" picks Bengaluru, so the city is one less thing to fill in.
+  const onAddress = (address: string) => {
+    const hit = CITY_ALIASES.find(([re]) => re.test(address));
+    onChange({ ...value, address, ...(hit ? { city: hit[1] } : {}) });
+    if (hit) setOther(false);
+  };
   return (
     <>
-      <div className="row2">
-        <label>
-          City
-          <select value={value.city} onChange={(e) => onChange({ ...value, city: e.target.value })}>
-            {CITIES.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Default budget (₹)
-          <input type="number" min={50} max={100000} value={value.budget ?? 500} onChange={(e) => onChange({ ...value, budget: Number(e.target.value) })} />
-        </label>
-      </div>
       <label>
         Delivery address
-        <input value={value.address ?? ''} placeholder="Flat, street, area" onChange={(e) => onChange({ ...value, address: e.target.value })} />
+        <input value={value.address ?? ''} placeholder="Flat, street, area, city" onChange={(e) => onAddress(e.target.value)} />
       </label>
+      <fieldset>
+        <legend>City</legend>
+        <div className="city-grid">
+          {cities.map((c) => (
+            <button type="button" key={c.city} className={!other && value.city === c.city ? 'on' : ''} onClick={() => { setOther(false); onChange({ ...value, city: c.city }); }}>
+              <b>{c.city}</b>
+              {c.restaurants > 0 && <small>{c.restaurants} restaurants</small>}
+            </button>
+          ))}
+          <button type="button" className={other ? 'on other' : 'other'} onClick={() => { setOther(true); onChange({ ...value, city: '' }); }}>
+            <b>Other city…</b>
+            <small>Get notified</small>
+          </button>
+        </div>
+        {other && <Waitlist />}
+      </fieldset>
+      <fieldset>
+        <legend>Usual spend per order</legend>
+        <div className="chips budget">
+          {BUDGETS.map((b) => (
+            <button type="button" key={b} className={!custom && value.budget === b ? 'on' : ''} onClick={() => { setCustom(false); onChange({ ...value, budget: b }); }}>
+              {rupees(b)}
+            </button>
+          ))}
+          <button type="button" className={custom ? 'on' : ''} onClick={() => setCustom(true)}>
+            Custom
+          </button>
+          {custom && (
+            <input type="number" min={50} max={100000} step={50} aria-label="Custom amount in rupees" value={value.budget ?? 500} onChange={(e) => onChange({ ...value, budget: Number(e.target.value) })} />
+          )}
+        </div>
+        <small className="hint">Genie asks you twice before any order above this, and always above ₹2,000.</small>
+      </fieldset>
       <fieldset>
         <legend>Diet</legend>
         <div className="seg">
@@ -66,6 +109,36 @@ function ProfileFields({ value, onChange }: { value: Partial<Profile>; onChange:
         </div>
       </fieldset>
     </>
+  );
+}
+
+/** Not a signup: there are no restaurants there yet, so we only take an email to say when there are. */
+function Waitlist() {
+  const [city, setCity] = useState('');
+  const [email, setEmail] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const join = async () => {
+    setErr('');
+    try {
+      setMsg((await api<{ message: string }>('/api/waitlist', { body: { city, email } })).message);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  if (msg) return <p className="waitlist done">{msg}</p>;
+  return (
+    <div className="waitlist">
+      <p>Twiggy delivers in these six cities for now. Tell us yours and we'll let you know when we arrive.</p>
+      <div className="row2">
+        <input placeholder="Your city" value={city} onChange={(e) => setCity(e.target.value)} aria-label="Your city" />
+        <input placeholder="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email for the waitlist" />
+      </div>
+      <button type="button" className="ghost" disabled={!city.trim() || !email.trim()} onClick={() => void join()}>
+        Notify me
+      </button>
+      {err && <p className="warn">{err}</p>}
+    </div>
   );
 }
 
@@ -132,9 +205,10 @@ function AuthScreen({ onAuthed }: { onAuthed: (p: Profile) => void }) {
         </label>
         {mode === 'signup' && <ProfileFields value={form} onChange={(p) => setForm({ ...form, ...p })} />}
         {error && <p className="error">{error}</p>}
-        <button className="primary" disabled={busy}>
+        <button className="primary" disabled={busy || (mode === 'signup' && !form.city)}>
           {busy ? 'One moment…' : mode === 'signup' ? 'Create account' : 'Log in'}
         </button>
+        {mode === 'signup' && !form.city && <p className="hint">Pick one of the six cities to create an account.</p>}
       </form>
     </main>
   );
@@ -210,6 +284,7 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
           <Receipt cart={cart} onQty={changeQty} onOrdered={() => void refresh()} />
           <GroupPanel profile={profile} cart={cart} group={group} setGroup={setGroup} onOrder={() => void refresh()} />
           <OrdersList orders={orders} onCart={(c) => { setCart(c); setCartOpen(true); }} />
+          <SpendingCard orders={orders} />
         </aside>
       </div>
       {editing && (
@@ -232,6 +307,8 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
   const [p, setP] = useState<Preview | null>(null);
   const [twice, setTwice] = useState(false);
   const [msg, setMsg] = useState('');
+  const [later, setLater] = useState(false);
+  const [when, setWhen] = useState('');
   const run = async (f: () => Promise<void>) => {
     setMsg('');
     try {
@@ -243,7 +320,19 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
   if (!p)
     return (
       <>
-        <button className="primary block" onClick={() => run(async () => setP(await api<Preview>('/api/orders/preview', { method: 'POST' })))}>
+        <label className="later">
+          <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} /> Deliver later
+          {later && <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="Delivery time" />}
+        </label>
+        <button
+          className="primary block"
+          onClick={() =>
+            run(async () => {
+              if (later && !when) throw new Error('Pick a delivery time, or untick "Deliver later".');
+              setP(await api<Preview>('/api/orders/preview', { body: later ? { deliver_at: new Date(when).toISOString() } : {} }));
+            })
+          }
+        >
           Review &amp; place
         </button>
         {msg && <p className="warn">{msg}</p>}
@@ -252,7 +341,7 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
   return (
     <div className="gp-confirm">
       <p>
-        {rupees(p.total)} to {p.deliver_to}, about {p.eta_minutes} min.
+        {rupees(p.total)} to {p.deliver_to}, {p.deliver_at ? `arriving ${istTime(p.deliver_at)}` : `about ${p.eta_minutes} min`}.
       </p>
       {p.requires_reconfirmation && <p className="pv-warn">{p.reconfirmation_reasons.join(' ')} Confirm twice.</p>}
       <div className="pv-actions">
@@ -264,7 +353,9 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
               const o = await api<Order>('/api/orders', { body: { confirmation_id: p.confirmation_id, user_reconfirmed: twice } });
               setP(null);
               setTwice(false);
-              setMsg(`Placed ${o.order_id}. Track it under Recent orders.`);
+              setMsg(o.scheduled_for ? `Scheduled ${o.order_id} for ${istTime(o.scheduled_for)}.` : `Placed ${o.order_id}. Track it under Recent orders.`);
+              setLater(false);
+              setWhen('');
               onOrdered();
             })
           }
@@ -295,9 +386,12 @@ function Receipt({ cart, onQty, onOrdered }: { cart: Cart | null; onQty: (id: st
       <ul>
         {cart.items.map((i) => (
           <li key={i.dish_id}>
-            <span className={`dot ${i.veg_type}`} title={i.veg_type} />
+            <DishPhoto name={i.name} size={40} />
             <span className="nm">
-              {i.name}
+              <span className="nm-line">
+                <span className={`dot ${i.veg_type}`} title={i.veg_type} />
+                {i.name}
+              </span>
               <small>
                 {'🌶'.repeat(i.spice_level) || 'not spicy'}
                 {i.allergens.length ? ` · ${i.allergens.join(', ').replace(/_/g, ' ')}` : ''}
@@ -332,7 +426,7 @@ function Receipt({ cart, onQty, onOrdered }: { cart: Cart | null; onQty: (id: st
   );
 }
 
-const STATUS_LABEL: Record<string, string> = { PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing', OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
+const STATUS_LABEL: Record<string, string> = { SCHEDULED: 'Scheduled', PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing', OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
 
 function OrdersList({ orders, onCart }: { orders: Order[]; onCart: (c: Cart) => void }) {
   const [err, setErr] = useState('');
@@ -358,17 +452,59 @@ function OrdersList({ orders, onCart }: { orders: Order[]; onCart: (c: Cart) => 
               <small>
                 {o.order_id} · {rupees(o.total)}
               </small>
+              {o.status === 'SCHEDULED' && o.scheduled_for && <small className="when">Arrives {istTime(o.scheduled_for)}</small>}
             </span>
             <span className="ord-right">
               <span className={`status ${o.status}`}>{STATUS_LABEL[o.status]}</span>
-              <button className="link" onClick={() => void again(o.order_id)}>
-                Order again
-              </button>
+              <span className="ord-actions">
+                {o.status === 'DELIVERED' &&
+                  (['up', 'down'] as const).map((r) => (
+                    <button key={r} className={`thumb ${o.rating === r ? 'on' : ''}`} aria-label={r === 'up' ? 'Thumbs up' : 'Thumbs down'} onClick={() => rateOrder(o.order_id, r).catch((e) => setErr(e.message))}>
+                      {r === 'up' ? '👍' : '👎'}
+                    </button>
+                  ))}
+                <button className="link" onClick={() => void again(o.order_id)}>
+                  Order again
+                </button>
+              </span>
             </span>
           </li>
         ))}
       </ul>
       {err && <p className="warn">{err}</p>}
+    </section>
+  );
+}
+
+/** Last 30 days at a glance; refetched whenever the order list changes. */
+function SpendingCard({ orders }: { orders: Order[] }) {
+  const [s, setS] = useState<Spending | null>(null);
+  const key = orders.map((o) => o.order_id + o.status).join();
+  useEffect(() => {
+    api<Spending>('/api/insights/spending?days=30').then(setS, () => setS(null));
+  }, [key]);
+  if (!s || !s.orders) return null;
+  const max = Math.max(...s.by_week.map((w) => w.total), 1);
+  return (
+    <section className="spend">
+      <h3>Last 30 days</h3>
+      <p className="spend-total">
+        {rupees(s.total)} <small>on {s.orders} order{s.orders === 1 ? '' : 's'} · avg {rupees(s.average_order)}</small>
+      </p>
+      {s.by_week.length > 1 && (
+        <ul className="weeks" aria-label="Spending by week">
+          {s.by_week.map((w) => (
+            <li key={w.week_start} title={`Week of ${w.week_start}: ${rupees(w.total)}`}>
+              <span style={{ height: `${Math.max(6, (w.total / max) * 100)}%` }} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {s.top_restaurant && (
+        <p className="muted small">
+          Most from {s.top_restaurant.name} ({s.top_restaurant.orders}×){s.favourite_dish ? ` · favourite: ${s.favourite_dish.name}` : ''}
+        </p>
+      )}
     </section>
   );
 }
@@ -398,7 +534,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: Profile; onClos
           <button type="button" className="ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary">Save</button>
+          <button className="primary" disabled={!form.city}>Save</button>
         </div>
       </form>
     </div>
