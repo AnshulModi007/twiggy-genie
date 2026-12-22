@@ -1,0 +1,63 @@
+/* Tailwind for the shadcn/ui and Magic UI components. No preflight (CSS reset): the app's own styles.css stays in charge
+   of the base look, so adding Tailwind changes nothing that was already there. Colours are Twiggy's, set as literals so they
+   never clash with the app's own --muted / --card variables. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import 'tw-animate-css';
+@source '.';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --color-background: #f6efe2;
+  --color-foreground: #1f271f;
+  --color-card: #fffcf6;
+  --color-card-foreground: #1f271f;
+  --color-popover: #1f271f;
+  --color-popover-foreground: #fffcf6;
+  --color-primary: #1d5c3b;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #efe6d4;
+  --color-secondary-foreground: #1f271f;
+  --color-muted: #efe6d4;
+  --color-muted-foreground: #615e51;
+  --color-accent: #e6f0e9;
+  --color-accent-foreground: #1d5c3b;
+  --color-destructive: #b83a26;
+  --color-border: #e2d6c0;
+  --color-input: #e2d6c0;
+  --color-ring: #1d5c3b;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --animate-marquee: marquee var(--duration) infinite linear;
+  --animate-marquee-vertical: marquee-vertical var(--duration) linear infinite;
+  --animate-shiny-text: shiny-text 8s infinite;
+  @keyframes marquee {
+  from {
+    transform: translateX(0);
+    }
+  to {
+    transform: translateX(calc(-100% - var(--gap)));
+    }
+  }
+  @keyframes marquee-vertical {
+  from {
+    transform: translateY(0);
+    }
+  to {
+    transform: translateY(calc(-100% - var(--gap)));
+    }
+  }
+  @keyframes shiny-text {
+  0%, 90%, 100% {
+    background-position: calc(-100% - var(--shiny-width)) 0;
+    }
+  30%, 60% {
+    background-position: calc(100% + var(--shiny-width)) 0;
+    }
+  }
+}

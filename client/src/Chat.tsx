@@ -1,3 +1,7 @@
+import { toast } from 'sonner';
+import { BorderBeam } from '@/components/ui/border-beam';
+import { Confetti } from '@/components/ui/confetti';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { DishPhoto } from './photos';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { DIET_LABEL, api, eventStream, istTime, rateOrder, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
@@ -106,6 +110,7 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
         else if (e.type === 'preview') patch(aid, (m) => ({ ...m, preview: e.preview }));
         else if (e.type === 'order') {
           patch(aid, (m) => ({ ...m, order: e.order }));
+          toast.success(e.order.scheduled_for ? 'Order scheduled' : 'Order placed', { description: `${e.order.order_id} · ${rupees(e.order.total)}` });
           onOrder();
         } else if (e.type === 'error') patch(aid, (m) => ({ ...m, error: e.message }));
         else if (e.type === 'done') patch(aid, (m) => ({ ...m, stats: e.stats, pending: false, status: undefined }));
@@ -165,13 +170,15 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
         {msgs.map((m, i) => (m.role === 'user' ? <div key={m.id} className="bubble user">{m.text}</div> : <AssistantMsg key={m.id} m={m} onSend={send} busy={busy} live={i === msgs.length - 1} />))}
         <div ref={bottom} />
       </div>
-      <div className="prefs" title="Genie enforces these on every dish, whatever anyone types">
-        <span>🥗 {DIET_LABEL[profile.diet]}</span>
+      <div className="prefs">
+        <Pref tip="Checked in code on every dish. Genie cannot add a dish that breaks it.">🥗 {DIET_LABEL[profile.diet]}</Pref>
         {profile.allergens.map((a) => (
-          <span key={a} className="no">🚫 {a.replace(/_/g, ' ')}</span>
+          <Pref key={a} no tip={`Dishes with ${a.replace(/_/g, ' ')} are blocked, whatever anyone types.`}>
+            🚫 {a.replace(/_/g, ' ')}
+          </Pref>
         ))}
-        <span>💰 up to {rupees(profile.budget)}</span>
-        <span>📍 {profile.city}</span>
+        <Pref tip={`Above ${rupees(profile.budget)} Genie asks you twice before ordering, and always above ₹2,000.`}>💰 up to {rupees(profile.budget)}</Pref>
+        <Pref tip="Genie only searches restaurants that deliver here.">📍 {profile.city}</Pref>
       </div>
       <form className="composer" onSubmit={submit}>
         <button type="button" className={`icon ${listening ? 'live' : ''}`} onClick={listen} title="Speak" aria-label="Speak">
@@ -233,6 +240,7 @@ function Picks({ onCart }: { onCart: (c: Cart) => void }) {
     try {
       onCart(await api<Cart>('/api/cart/items', { body: { dish_id: d.id, replace_cart: replace } }));
       setAdded(d.id);
+      toast.success('Added to cart', { description: `${d.name} from ${d.restaurant}` });
     } catch (e) {
       if ((e as { code?: string }).code === 'CART_HAS_OTHER_RESTAURANT' && confirm(`Your cart has another restaurant. Start a new cart from ${d.restaurant}?`)) return add(d, true);
       setErr((e as Error).message);
@@ -275,6 +283,30 @@ function say(text: string, lang: string) {
   if (v) u.voice = v;
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
+}
+
+/** One-tap next steps under the latest reply, chosen from what just happened. Each one is sent as a normal message. */
+function followUps(m: Msg): string[] {
+  if (m.error) return ['Try that again'];
+  if (m.order) return m.order.scheduled_for ? ['Cancel that order', 'How much did I spend this month?'] : ['Where is my order?', 'Cancel that order'];
+  if (m.preview && !m.preview.group) return ['Make it two', 'Make it less spicy', 'Add a dessert', 'Show me a cheaper option'];
+  if (m.mode === 'clarify' || m.mode === 'reconfirm') return [];
+  if (m.tools.some((t) => t.name === 'search_restaurants')) return ['Show me something else', 'Under ₹300', 'Something quicker'];
+  return [];
+}
+
+function FollowUps({ m, onSend }: { m: Msg; onSend: (t: string) => void }) {
+  const list = followUps(m);
+  if (!list.length) return null;
+  return (
+    <div className="followups" aria-label="Suggested replies">
+      {list.map((t) => (
+        <button key={t} onClick={() => onSend(t)}>
+          {t}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /** Short label and icon per tool, for the collapsed trace. */
@@ -337,6 +369,7 @@ function AssistantMsg({ m, onSend, busy, live }: { m: Msg; onSend: (t: string) =
       {m.preview && !m.order && <PreviewCard p={m.preview} onSend={onSend} busy={busy} live={live} />}
       {m.order && <OrderTracker initial={m.order} />}
       {m.error && <p className="error">{m.error}</p>}
+      {live && !m.pending && !busy && <FollowUps m={m} onSend={onSend} />}
       {m.stats && (
         <div className="stats">
           {m.stats.mode} · {m.stats.tool_calls} tools · {m.stats.llm_calls} LLM calls · {(m.stats.latency_ms / 1000).toFixed(1)}s · ${m.stats.cost_usd.toFixed(5)}
@@ -355,9 +388,26 @@ function argSummary(a: unknown): string {
 }
 
 /** Only the latest preview can be answered: the server retires a preview as soon as the chat moves on. */
+/** A preferences chip with a shadcn/ui tooltip saying what the rule does. */
+function Pref({ tip, no, children }: { tip: string; no?: boolean; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={no ? 'no' : undefined} tabIndex={0}>
+          {children}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-64">
+        {tip}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function PreviewCard({ p, onSend, busy, live }: { p: Preview; onSend: (t: string) => void; busy: boolean; live: boolean }) {
   return (
     <div className="preview">
+      {live && <BorderBeam size={90} duration={5} colorFrom="#e9a21b" colorTo="#1d5c3b" borderWidth={2} />}
       <div className="pv-head">
         <span>{p.group ? `Group order ${p.group.group_id}` : 'Order preview'}</span>
         <span>{p.group?.restaurant.name ?? p.cart?.restaurant?.name}</span>
@@ -447,6 +497,12 @@ function OrderTracker({ initial }: { initial: Order }) {
   const idx = STAGES.indexOf(o.status as OrderStatus);
   return (
     <div className={`tracker ${o.status}`}>
+      {initial.status !== 'DELIVERED' && initial.status !== 'CANCELLED' && Date.now() - new Date(initial.placed_at).getTime() < 15_000 && (
+        <Confetti
+          className="burst-canvas"
+          options={{ particleCount: 90, spread: 75, startVelocity: 32, origin: { y: 0.55 }, colors: ['#e9a21b', '#1d5c3b', '#b83a26', '#f2c14e', '#4f8a5b'], disableForReducedMotion: true }}
+        />
+      )}
       <div className="tr-head">
         <span>
           {o.order_id} · {o.restaurant.name}

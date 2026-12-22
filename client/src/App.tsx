@@ -1,3 +1,8 @@
+import { useTicker } from './motion';
+import { toast } from 'sonner';
+import { AnimatedShinyText } from '@/components/ui/animated-shiny-text';
+import { Marquee } from '@/components/ui/marquee';
+import { NumberTicker } from '@/components/ui/number-ticker';
 import { PHOTO_SLUGS } from './dishPhotos';
 import { DishPhoto } from './photos';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
@@ -145,15 +150,19 @@ function Waitlist() {
 
 const COLLAGE = ['masala-dosa', 'butter-chicken', 'pani-puri', 'gulab-jamun', 'hyderabadi-chicken-biryani', 'pav-bhaji', 'chole-bhature', 'medu-vada', 'paneer-butter-masala'];
 
-/** A grid of dish photos under the headline: the first screen should look like a food app. */
+/** Two rows of dish photos drifting in opposite directions (Magic UI Marquee): the first screen should look like a food app. */
 function Collage() {
-  const pics = COLLAGE.filter((s) => PHOTO_SLUGS.has(s)).slice(0, 6);
+  const pics = [...COLLAGE, ...[...PHOTO_SLUGS].filter((s) => !COLLAGE.includes(s))].filter((s) => PHOTO_SLUGS.has(s)).slice(0, 16);
   if (!pics.length) return null;
+  const row = (list: string[]) => list.map((s) => <img key={s} src={`/dishes/${s}.jpg`} alt="" loading="lazy" />);
   return (
-    <div className="collage" aria-hidden="true">
-      {pics.map((s, i) => (
-        <img key={s} src={`/dishes/${s}.jpg`} alt="" style={{ animationDelay: `${i * 90}ms` }} />
-      ))}
+    <div className="collage-marquee" aria-hidden="true">
+      <Marquee pauseOnHover className="[--duration:38s] [--gap:12px] p-1">
+        {row(pics.slice(0, 8))}
+      </Marquee>
+      <Marquee reverse pauseOnHover className="[--duration:42s] [--gap:12px] p-1">
+        {row(pics.slice(8))}
+      </Marquee>
     </div>
   );
 }
@@ -184,6 +193,9 @@ function AuthScreen({ onAuthed }: { onAuthed: (p: Profile) => void }) {
     <main className="auth">
       <section className="auth-hero">
         <Wordmark />
+        <div className="hero-pill">
+          <AnimatedShinyText className="mx-0 max-w-none">✨ Diet-safe ordering, in English or Hinglish</AnimatedShinyText>
+        </div>
         <h1>
           Say what you’re craving.
           <br />
@@ -295,14 +307,25 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
           <div hidden={view !== 'chat'} className="pane-inner">
             <Chat profile={profile} onCart={setCart} onOrder={() => void refresh()} onGroup={setGroup} />
           </div>
-          {view === 'browse' && <Browse profile={profile} onCart={setCart} />}
+          {view === 'browse' && <Browse profile={profile} cart={cart} onCart={setCart} />}
         </div>
         {cartOpen && <div className="backdrop" onClick={() => setCartOpen(false)} />}
+        {view === 'browse' && !cartOpen && !!cart?.item_count && (
+          <button className="cart-bar" onClick={() => setCartOpen(true)}>
+            <span>
+              <b>
+                {cart.item_count} item{cart.item_count > 1 ? 's' : ''} · {rupees(cart.total)}
+              </b>
+              <small>from {cart.restaurant?.name}</small>
+            </span>
+            <span className="cb-go">View cart ›</span>
+          </button>
+        )}
         <aside className={`side ${cartOpen ? 'open' : ''}`}>
           <button className="sheet-handle" onClick={() => setCartOpen(false)} aria-label="Close cart">
             <span />
           </button>
-          <Receipt cart={cart} onQty={changeQty} onOrdered={() => void refresh()} />
+          <Receipt cart={cart} onQty={changeQty} onOrdered={() => void refresh()} onBrowse={() => { setView('browse'); setCartOpen(false); }} />
           <GroupPanel profile={profile} cart={cart} group={group} setGroup={setGroup} onOrder={() => void refresh()} />
           <OrdersList orders={orders} onCart={(c) => { setCart(c); setCartOpen(true); }} />
           <SpendingCard orders={orders} />
@@ -375,6 +398,7 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
               setP(null);
               setTwice(false);
               setMsg(o.scheduled_for ? `Scheduled ${o.order_id} for ${istTime(o.scheduled_for)}.` : `Placed ${o.order_id}. Track it under Recent orders.`);
+              toast.success(o.scheduled_for ? 'Order scheduled' : 'Order placed', { description: `${o.order_id} · ${rupees(o.total)}` });
               setLater(false);
               setWhen('');
               onOrdered();
@@ -392,12 +416,19 @@ function Checkout({ onOrdered }: { onOrdered: () => void }) {
   );
 }
 
-function Receipt({ cart, onQty, onOrdered }: { cart: Cart | null; onQty: (id: string, q: number) => void; onOrdered: () => void }) {
+function Receipt({ cart, onQty, onOrdered, onBrowse }: { cart: Cart | null; onQty: (id: string, q: number) => void; onOrdered: () => void; onBrowse?: () => void }) {
+  const total = useTicker(cart?.total ?? 0);
   if (!cart || !cart.items.length)
     return (
       <section className="receipt empty">
-        <h3>Your cart</h3>
-        <p>Empty for now. Ask Genie for something and it lands here, live.</p>
+        <div className="empty-icon" aria-hidden="true">🧺</div>
+        <h3>Your cart is empty</h3>
+        <p>Ask Genie for something, or pick it yourself. It lands here, live.</p>
+        {onBrowse && (
+          <button className="ghost" onClick={onBrowse}>
+            Browse restaurants
+          </button>
+        )}
       </section>
     );
   return (
@@ -433,7 +464,7 @@ function Receipt({ cart, onQty, onOrdered }: { cart: Cart | null; onQty: (id: st
       </ul>
       <div className="total">
         <span>Total</span>
-        <span>{rupees(cart.total)}</span>
+        <span className="ticker">{rupees(total)}</span>
       </div>
       <div className="meta">Free delivery · about {cart.eta_minutes} min</div>
       {cart.warnings.map((w) => (
@@ -510,7 +541,7 @@ function SpendingCard({ orders }: { orders: Order[] }) {
     <section className="spend">
       <h3>Last 30 days</h3>
       <p className="spend-total">
-        {rupees(s.total)} <small>on {s.orders} order{s.orders === 1 ? '' : 's'} · avg {rupees(s.average_order)}</small>
+        ₹<NumberTicker value={s.total} className="spend-num" /> <small>on {s.orders} order{s.orders === 1 ? '' : 's'} · avg {rupees(s.average_order)}</small>
       </p>
       {s.by_week.length > 1 && (
         <ul className="weeks" aria-label="Spending by week">

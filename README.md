@@ -28,6 +28,8 @@ This repo has three pieces in one Node service:
 
 Dish photos are representative images from Wikimedia Commons (the dataset has none); authors and licences are in [docs/PHOTO_CREDITS.md](docs/PHOTO_CREDITS.md).
 
+The web app is React + Vite. Toasts and tooltips are [shadcn/ui](https://ui.shadcn.com) (Sonner, Radix Tooltip); the photo marquee, border beam on the live order preview, confetti on a placed order, number ticker and shiny text are [Magic UI](https://magicui.design) components. Tailwind is loaded without its CSS reset, so these sit alongside the app's own stylesheet, and every animation turns off for users who ask their device for reduced motion.
+
 **Live:** `<deploy URL>` · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md) · **Eval results:** [eval/RESULTS.md](eval/RESULTS.md)
 
 ---

@@ -1,4 +1,5 @@
 import { DishPhoto } from './photos';
+import { toast } from 'sonner';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, api, rupees, type Cart, type Profile } from './api';
 
@@ -33,7 +34,17 @@ interface Menu {
 const PRICES = [0, 150, 300, 500];
 
 /** Tap instead of type: the same search, the same safety filtering, the same cart as Genie uses. */
-export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart) => void }) {
+export function Browse({ profile, cart, onCart }: { profile: Profile; cart: Cart | null; onCart: (c: Cart) => void }) {
+  // Quantity already in the cart for a dish, so the menu shows − 2 + instead of Add.
+  const inCart = (dishId: string) => cart?.items.find((i) => i.dish_id === dishId)?.quantity ?? 0;
+  const setQty = async (dishId: string, quantity: number) => {
+    setNote('');
+    try {
+      onCart(await api<Cart>(`/api/cart/items/${dishId}`, { method: 'PATCH', body: { quantity } }));
+    } catch (e) {
+      setNote((e as Error).message);
+    }
+  };
   const [query, setQuery] = useState('');
   const [vegOnly, setVegOnly] = useState(false);
   const [spicy, setSpicy] = useState(false);
@@ -62,13 +73,16 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
   const add = async (dishId: string, restaurant: string) => {
     setNote('');
     try {
-      onCart(await api<Cart>('/api/cart/items', { body: { dish_id: dishId } }));
-      setNote('Added to your cart.');
+      const c = await api<Cart>('/api/cart/items', { body: { dish_id: dishId } });
+      onCart(c);
+      setNote('');
+      toast.success('Added to cart', { description: `${c.item_count} item${c.item_count > 1 ? 's' : ''} · ${rupees(c.total)} from ${restaurant}` });
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CART_HAS_OTHER_RESTAURANT') {
         if (!confirm(`Your cart is from another restaurant. Start a new cart from ${restaurant}?`)) return;
         onCart(await api<Cart>('/api/cart/items', { body: { dish_id: dishId, replace_cart: true } }));
-        setNote('Started a new cart.');
+        setNote('');
+        toast.success('Started a new cart', { description: `from ${restaurant}` });
       } else setNote((e as Error).message);
     }
   };
@@ -103,9 +117,21 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
                 </small>
               </span>
               <span className="amt">{rupees(d.price)}</span>
-              <button className="ghost" disabled={!d.safe_for_you || !menu.can_order} onClick={() => void add(d.id, menu.restaurant.name)}>
-                Add
-              </button>
+              {inCart(d.id) > 0 ? (
+                <span className="stepper" aria-label={`${inCart(d.id)} in cart`}>
+                  <button onClick={() => void setQty(d.id, inCart(d.id) - 1)} aria-label={`One less ${d.name}`}>
+                    −
+                  </button>
+                  <b key={inCart(d.id)}>{inCart(d.id)}</b>
+                  <button onClick={() => void setQty(d.id, inCart(d.id) + 1)} aria-label={`One more ${d.name}`}>
+                    +
+                  </button>
+                </span>
+              ) : (
+                <button className="ghost add-btn" disabled={!d.safe_for_you || !menu.can_order} onClick={() => void add(d.id, menu.restaurant.name)}>
+                  Add
+                </button>
+              )}
             </li>
           ))}
         </ul>

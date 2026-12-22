@@ -11,7 +11,8 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@/*": ["./client/src/*"] }
   },
   "include": ["src", "scripts", "tests", "client/src"]
 }
