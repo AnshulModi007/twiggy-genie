@@ -22,13 +22,14 @@ const FALLBACK: [RegExp, string][] = [
 ];
 
 /** A representative photo of the dish (Wikimedia Commons, see docs/PHOTO_CREDITS.md), or a tidy tile when there is none. */
-export function DishPhoto({ name, size = 56 }: { name: string; size?: number }) {
+export function DishPhoto({ name, size = 56, fill = false }: { name: string; size?: number; fill?: boolean }) {
   const slug = dishSlug(name);
-  const style = { width: size, height: size };
-  if (PHOTO_SLUGS.has(slug)) return <img className="dish-photo" src={`/dishes/${slug}.jpg`} alt="" loading="lazy" style={style} />;
+  const style = fill ? undefined : { width: size, height: size };
+  const cls = `dish-photo${fill ? ' fill' : ''}`;
+  if (PHOTO_SLUGS.has(slug)) return <img className={cls} src={`/dishes/${slug}.jpg`} alt="" loading="lazy" style={style} />;
   const emoji = FALLBACK.find(([re]) => re.test(name))?.[1] ?? '🍛';
   return (
-    <span className="dish-photo tile" style={{ ...style, fontSize: size * 0.45 }} aria-hidden="true">
+    <span className={`${cls} tile`} style={{ ...style, fontSize: fill ? 56 : size * 0.45 }} aria-hidden="true">
       {emoji}
     </span>
   );

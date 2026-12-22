@@ -1,3 +1,4 @@
+import { PHOTO_SLUGS } from './dishPhotos';
 import { DishPhoto } from './photos';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ALLERGENS, CITIES, DIET_LABEL, api, rupees, session, type Cart, type Diet, type Group, type Order, type Preview, type Profile, istTime, rateOrder, type Spending } from './api';
@@ -142,6 +143,21 @@ function Waitlist() {
   );
 }
 
+const COLLAGE = ['masala-dosa', 'butter-chicken', 'pani-puri', 'gulab-jamun', 'hyderabadi-chicken-biryani', 'pav-bhaji', 'chole-bhature', 'medu-vada', 'paneer-butter-masala'];
+
+/** A grid of dish photos under the headline: the first screen should look like a food app. */
+function Collage() {
+  const pics = COLLAGE.filter((s) => PHOTO_SLUGS.has(s)).slice(0, 6);
+  if (!pics.length) return null;
+  return (
+    <div className="collage" aria-hidden="true">
+      {pics.map((s, i) => (
+        <img key={s} src={`/dishes/${s}.jpg`} alt="" style={{ animationDelay: `${i * 90}ms` }} />
+      ))}
+    </div>
+  );
+}
+
 function AuthScreen({ onAuthed }: { onAuthed: (p: Profile) => void }) {
   const [mode, setMode] = useState<'login' | 'signup'>('signup');
   const [form, setForm] = useState<Partial<Profile> & { password?: string }>({ city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500 });
@@ -179,6 +195,7 @@ function AuthScreen({ onAuthed }: { onAuthed: (p: Profile) => void }) {
           <li>Always shows a preview first, asks twice above ₹2,000</li>
           <li>Ignores sneaky instructions hidden in restaurant listings</li>
         </ul>
+        <Collage />
       </section>
       <form className="auth-card" onSubmit={submit}>
         <div className="tabs">
@@ -269,8 +286,8 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
         <button className="ghost" onClick={logout}>
           Log out
         </button>
-        <button className="ghost cart-toggle" onClick={() => setCartOpen(!cartOpen)}>
-          Cart {cart?.item_count ? `(${cart.item_count})` : ''}
+        <button className="ghost cart-toggle" onClick={() => setCartOpen(!cartOpen)} aria-expanded={cartOpen}>
+          Cart {cart?.item_count ? <span className="badge" key={cart.item_count}>{cart.item_count}</span> : null}
         </button>
       </header>
       <div className="main">
@@ -280,7 +297,11 @@ function Shop({ profile, setProfile }: { profile: Profile; setProfile: (p: Profi
           </div>
           {view === 'browse' && <Browse profile={profile} onCart={setCart} />}
         </div>
+        {cartOpen && <div className="backdrop" onClick={() => setCartOpen(false)} />}
         <aside className={`side ${cartOpen ? 'open' : ''}`}>
+          <button className="sheet-handle" onClick={() => setCartOpen(false)} aria-label="Close cart">
+            <span />
+          </button>
           <Receipt cart={cart} onQty={changeQty} onOrdered={() => void refresh()} />
           <GroupPanel profile={profile} cart={cart} group={group} setGroup={setGroup} onOrder={() => void refresh()} />
           <OrdersList orders={orders} onCart={(c) => { setCart(c); setCartOpen(true); }} />

@@ -140,7 +140,15 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
         Only dishes safe for your diet ({profile.diet}){profile.allergens.length ? ` and allergies (${profile.allergens.join(', ').replace(/_/g, ' ')})` : ''} are shown, in {profile.city}.
       </p>
       {results === null ? (
-        <p className="muted">Loading…</p>
+        <ul className="rest-list" aria-busy="true">
+          {Array.from({ length: 6 }, (_, i) => (
+            <li key={i} className="skeleton-card">
+              <span className="sk sk-img" />
+              <span className="sk sk-line" />
+              <span className="sk sk-line short" />
+            </li>
+          ))}
+        </ul>
       ) : results.length === 0 ? (
         <p className="muted">Nothing matches. Try fewer filters.</p>
       ) : (
@@ -148,16 +156,21 @@ export function Browse({ profile, onCart }: { profile: Profile; onCart: (c: Cart
           {results.map((r) => (
             <li key={r.id}>
               <button className="rest" onClick={() => void api<Menu>(`/api/restaurants/${r.id}/menu`).then(setMenu)}>
-                <span className="rest-photos">
-                  {[...new Map(r.matching_dishes.map((d) => [d.name.replace(/\s*\(.*\)\s*$/, ''), d])).values()].slice(0, 3).map((d) => (
-                    <DishPhoto key={d.id} name={d.name} size={72} />
-                  ))}
+                <span className="rest-banner">
+                  {r.matching_dishes[0] && <DishPhoto name={r.matching_dishes[0].name} fill />}
+                  <span className="rest-thumbs">
+                    {[...new Map(r.matching_dishes.map((d) => [d.name.replace(/\s*\(.*\)\s*$/, ''), d])).values()].slice(1, 3).map((d) => (
+                      <DishPhoto key={d.id} name={d.name} size={44} />
+                    ))}
+                  </span>
+                  <span className="eta-pill">{r.eta_minutes} min</span>
                 </span>
                 <span className="rn">
                   {r.name}
-                  <small>
-                    {r.cuisine} · ★ {r.rating} · ~{r.eta_minutes} min
-                  </small>
+                  <span className="pills">
+                    <span className="pill-rating">★ {r.rating}</span>
+                    <span>{r.cuisine}</span>
+                  </span>
                 </span>
                 <span className="picks">
                   {r.matching_dishes.slice(0, 3).map((d) => (

@@ -1,6 +1,6 @@
 import { DishPhoto } from './photos';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, eventStream, istTime, rateOrder, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
+import { DIET_LABEL, api, eventStream, istTime, rateOrder, rupees, type Cart, type Group, type Order, type OrderStatus, type Preview, type Profile, type TurnStats } from './api';
 
 interface ToolRow {
   id: string;
@@ -165,6 +165,14 @@ export function Chat({ profile, onCart, onOrder, onGroup }: { profile: Profile; 
         {msgs.map((m, i) => (m.role === 'user' ? <div key={m.id} className="bubble user">{m.text}</div> : <AssistantMsg key={m.id} m={m} onSend={send} busy={busy} live={i === msgs.length - 1} />))}
         <div ref={bottom} />
       </div>
+      <div className="prefs" title="Genie enforces these on every dish, whatever anyone types">
+        <span>🥗 {DIET_LABEL[profile.diet]}</span>
+        {profile.allergens.map((a) => (
+          <span key={a} className="no">🚫 {a.replace(/_/g, ' ')}</span>
+        ))}
+        <span>💰 up to {rupees(profile.budget)}</span>
+        <span>📍 {profile.city}</span>
+      </div>
       <form className="composer" onSubmit={submit}>
         <button type="button" className={`icon ${listening ? 'live' : ''}`} onClick={listen} title="Speak" aria-label="Speak">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -317,7 +325,14 @@ function AssistantMsg({ m, onSend, busy, live }: { m: Msg; onSend: (t: string) =
         </div>
       )}
       {m.mode === 'clarify' && <div className="pill">Asking first: the request was too open</div>}
-      {m.text ? <div className="text" dangerouslySetInnerHTML={{ __html: renderText(m.text) }} /> : m.pending && !m.status ? <div className="typing">Genie is thinking…</div> : null}
+      {m.text ? <div className="text" dangerouslySetInnerHTML={{ __html: renderText(m.text) }} /> : m.pending && !m.status ? <div className="typing">
+          Genie is thinking
+          <span className="dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        </div> : null}
       {m.pending && m.status && <div className="typing wait">{m.status}</div>}
       {m.preview && !m.order && <PreviewCard p={m.preview} onSend={onSend} busy={busy} live={live} />}
       {m.order && <OrderTracker initial={m.order} />}
@@ -363,7 +378,8 @@ function PreviewCard({ p, onSend, busy, live }: { p: Preview; onSend: (t: string
               )
           : p.cart?.items.map((i) => (
               <li key={i.dish_id}>
-                <span>
+                <span className="pv-item">
+                  <DishPhoto name={i.name} size={36} />
                   {i.quantity} × {i.name}
                 </span>
                 <span>{rupees(i.line_total)}</span>
@@ -442,12 +458,12 @@ function OrderTracker({ initial }: { initial: Order }) {
               ? 'Cancelled'
               : o.status === 'SCHEDULED' && o.scheduled_for
                 ? `Scheduled for ${istTime(o.scheduled_for)}`
-                : `~${o.eta_minutes_remaining} min`}
+                : `~${o.eta_minutes_remaining} min${o.estimated_delivery_at ? ` · arrives ${new Date(o.estimated_delivery_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}` : ''}`}
         </span>
       </div>
       <ol className="steps">
         {STAGES.map((s, i) => (
-          <li key={s} className={o.status === 'CANCELLED' ? 'x' : i <= idx ? 'done' : ''}>
+          <li key={s} className={o.status === 'CANCELLED' ? 'x' : i < idx || o.status === 'DELIVERED' ? 'done' : i === idx ? 'done now' : ''}>
             <span />
             {LABEL[s]}
           </li>
